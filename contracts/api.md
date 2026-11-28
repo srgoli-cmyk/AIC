@@ -42,11 +42,24 @@ Handles Google's OAuth redirect (`code`, `state`). Exchanges `code` with Google'
 - On invalid `state` or Google error: redirects `302` to `/app/?auth_error=login_failed` (or `/auth/extension/done?error=login_failed` for `client=extension`).
 - On non-`@ucsd.edu` or unverified account: redirects `302` to `/app/?auth_error=ucsd_only` (or `/auth/extension/done?error=ucsd_only` for `client=extension`).
 - `auth_error` (web) and `error` (extension) take only these two values, `login_failed` and `ucsd_only`. Clients map exactly these, and show a generic sign-in failure for anything else.
-- On success (`client=web`): upserts the student, creates a web session, sets `aic_session`, and redirects `302` to `/app/`.
-- On success (`client=extension`): upserts the student, creates a single-use exchange code (valid for 60 seconds) bound to the challenge from the login request, and redirects `302` to `/auth/extension/done?code=<one-time-code>`. A signed state without a valid challenge redirects to `/auth/extension/done?error=login_failed`.
+- On success (`client=web`): upserts the student, creates a web session with a fresh `session_group_id`, sets `aic_session`, and redirects `302` to `/app/`.
+- On success (`client=extension`): upserts the student, creates a shared `session_group_id`, creates a single-use exchange code (valid for 60 seconds) bound to the challenge and `session_group_id`, **also** creates a web session in that same `session_group_id` and sets `aic_session`, and redirects `302` to `/auth/extension/done?code=<one-time-code>`. A signed state without a valid challenge redirects to `/auth/extension/done?error=login_failed`.
 
 ### GET /auth/extension/done
 Minimal landing page for the extension login tab (`?code=...` or `?error=...`). The Chrome extension watches this URL via `chrome.tabs.onUpdated`, exchanges `code` via `POST /auth/extension/exchange`, and closes the tab.
+
+### POST /auth/extension/code
+Mints a short-lived single-use exchange code for an already signed-in web session (`aic_session` cookie), so `/app/` can hand off login to the Chrome extension in the same browser via `externally_connectable`. Same-origin only (`OriginCheckMiddleware`).
+Body:
+```json
+{"challenge": "<base64url-sha256-nonce>"}
+```
+`challenge` must match `^[A-Za-z0-9_-]{43}$`; unknown fields or malformed challenges are rejected with `422`.
+Response `200`:
+```json
+{"code": "<one-time-code>"}
+```
+`401 {"detail": "not authenticated"}` when not signed in with a valid `aic_session` web cookie.
 
 ### POST /auth/extension/exchange
 Body:
@@ -78,7 +91,7 @@ Response `200`:
 `401 {"detail": "not authenticated"}` when missing, invalid, or expired.
 
 ### POST /auth/logout
-Revokes the current session (from `aic_session` cookie or `Authorization: Bearer <token>`) and clears the `aic_session` cookie.
+Revokes the current session and any paired sessions sharing its `session_group_id` (both web and extension in the same browser) and clears the `aic_session` cookie.
 Response `204`.
 
 ## POST /sync
