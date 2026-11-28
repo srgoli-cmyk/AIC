@@ -545,6 +545,7 @@ async function start() {
   }
 
   updateUserHeader(state.user);
+  void api.syncLoginToExtension();
   route();
 }
 
@@ -602,11 +603,45 @@ $("logout-btn")?.addEventListener("click", async () => {
   } catch {
     // Ignore network failure on logout
   }
+  void api.syncLogoutToExtension();
   state.user = null;
   state.course = null;
   state.courses = [];
   updateUserHeader(null);
   renderLogin();
+});
+
+let lastAuthCheck = 0;
+let checkingAuth = false;
+async function refreshAuth() {
+  if (api.demo || checkingAuth) return;
+  const now = Date.now();
+  if (now - lastAuthCheck < 3000) return;
+  lastAuthCheck = now;
+  checkingAuth = true;
+  try {
+    const user = await api.me();
+    if (!state.user && user) {
+      state.user = user;
+      updateUserHeader(state.user);
+      route();
+    } else if (state.user && !user) {
+      state.user = null;
+      state.course = null;
+      state.courses = [];
+      state.stop?.abort();
+      updateUserHeader(null);
+      renderLogin();
+    }
+  } catch {
+    // Ignore transient network errors when tab regains focus
+  } finally {
+    checkingAuth = false;
+  }
+}
+window.addEventListener("focus", refreshAuth);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshAuth();
 });
 $("demo-btn")?.addEventListener("click", () => {
   api.useDemo();

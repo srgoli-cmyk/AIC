@@ -94,6 +94,58 @@ export function loginUrl() {
   return `${BACKEND}/auth/google/login?client=web`;
 }
 
+export const EXTENSION_ID = "gdgflcpoijokbdnckcojphfoinhkbbmd";
+
+export async function requestExtensionCode(challenge) {
+  return call("/auth/extension/code", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ challenge }) }, 5000);
+}
+
+export function sendToExtension(msg, extensionId = EXTENSION_ID) {
+  const send = globalThis.chrome?.runtime?.sendMessage;
+  if (typeof send !== "function") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, 2000);
+    try {
+      send.call(globalThis.chrome.runtime, extensionId, msg, (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (globalThis.chrome?.runtime?.lastError) resolve(null);
+        else resolve(res ?? null);
+      });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }
+  });
+}
+
+export async function syncLoginToExtension() {
+  try {
+    const chal = await sendToExtension({ type: "WEB_AUTH_CHALLENGE" });
+    if (!chal?.ok || !chal.challenge) return false;
+    const res = await requestExtensionCode(chal.challenge);
+    if (!res?.code) return false;
+    const done = await sendToExtension({ type: "WEB_AUTH_CODE", code: res.code });
+    return Boolean(done?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function syncLogoutToExtension() {
+  await sendToExtension({ type: "WEB_AUTH_LOGOUT" });
+}
+
 export async function health() {
   if (demo) return true;
   try {
