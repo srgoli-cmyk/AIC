@@ -9,6 +9,8 @@ import { BACKEND_URL } from "./config.js";
 
 export const PENDING_KEY = "pendingLogin";
 export const PENDING_TTL_MS = 10 * 60 * 1000;
+export const WEB_PENDING_KEY = "pendingWebLogin";
+export const WEB_PENDING_TTL_MS = 2 * 60 * 1000;
 
 function base64url(bytes) {
   let bin = "";
@@ -142,19 +144,9 @@ async function handleOne({ url, tabId, chrome, fetchFn = fetch, backendUrl = BAC
 }
 
 /**
- * Revoke the current extension session on the backend and clear local storage.
+ * Clear stored extension auth and sync state from chrome.storage.local and reset the badge.
  */
-export async function authLogout({ token, fetchFn = fetch, backendUrl = BACKEND_URL, chrome }) {
-  if (token) {
-    try {
-      await fetchFn(`${backendUrl}/auth/logout`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    } catch {
-      // Best-effort remote revocation
-    }
-  }
+export async function clearLocalAuth({ chrome }) {
   await chrome.storage.local.remove([
     "authToken",
     "authUser",
@@ -168,4 +160,148 @@ export async function authLogout({ token, fetchFn = fetch, backendUrl = BACKEND_
   } catch {
     // Badge cleanup is cosmetic
   }
+}
+
+/**
+ * Revoke the current extension session on the backend and clear local storage.
+ */
+export async function authLogout({ token, fetchFn = fetch, backendUrl = BACKEND_URL, chrome }) {
+  if (token) {
+    try {
+      await fetchFn(`${backendUrl}/auth/logout`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // Best-effort remote revocation
+    }
+  }
+  await clearLocalAuth({ chrome });
+}
+
+/**
+ * True only when `origin` matches `backendUrl` (allowing localhost/127.0.0.1 interchangeability
+ * on the same port in local development).
+ */
+export function isAllowedWebOrigin(origin, backendUrl = BACKEND_URL) {
+  if (!origin || typeof origin !== "string") return false;
+  try {
+    const parsed = new URL(origin);
+    const backend = new URL(backendUrl);
+    if (parsed.origin === backend.origin) return true;
+    return (
+      parsed.protocol === backend.protocol &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+      (backend.hostname === "localhost" || backend.hostname === "127.0.0.1") &&
+      parsed.port === backend.port
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function createWebSyncChallenge({ chrome, now = Date.now }) {
+  const nonce = makeNonce();
+  const challenge = await challengeFor(nonce);
+  await chrome.storage.session.set({ [WEB_PENDING_KEY]: { nonce, startedAt: now() } });
+  return { ok: true, challenge };
+}
+
+export async function completeWebSyncCode({
+  code,
+  chrome,
+  fetchFn = fetch,
+  backendUrl = BACKEND_URL,
+  now = Date.now,
+}) {
+  if (typeof code !== "string" || !code || code.length > 200) return { ok: false };
+  let pending;
+  try {
+    pending = (await chrome.storage.session.get(WEB_PENDING_KEY))?.[WEB_PENDING_KEY];
+    await chrome.storage.session.remove(WEB_PENDING_KEY);
+  } catch {
+    return { ok: false };
+  }
+  if (
+    !pending ||
+    typeof pending.nonce !== "string" ||
+    !Number.isFinite(pending.startedAt) ||
+    now() - pending.startedAt > WEB_PENDING_TTL_MS ||
+    now() < pending.startedAt
+  ) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetchFn(`${backendUrl}/auth/extension/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, nonce: pending.nonce }),
+    });
+    if (!res.ok) return { ok: false };
+    const data = await res.json();
+    await chrome.storage.local.set({
+      authToken: data.token,
+      authUser: data.user,
+      authError: null,
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Verify the stored extension token against GET /auth/me. Clears local auth only on 401.
+ * Returns true if still signed in (or unreachable), false if cleared.
+ */
+export async function verifySession({ chrome, fetchFn = fetch, backendUrl = BACKEND_URL }) {
+  const { authToken } = await chrome.storage.local.get("authToken");
+  if (!authToken) return false;
+  try {
+    const res = await fetchFn(`${backendUrl}/auth/me`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (res.status === 401) {
+      await clearLocalAuth({ chrome });
+      return false;
+    }
+  } catch {
+    // Keep stored state when backend is offline
+  }
+  return true;
+}
+
+export async function handleWebLogout({ chrome, fetchFn = fetch, backendUrl = BACKEND_URL }) {
+  const { authToken } = await chrome.storage.local.get("authToken");
+  if (!authToken) {
+    await clearLocalAuth({ chrome });
+    return { ok: true, cleared: true };
+  }
+  const stillValid = await verifySession({ chrome, fetchFn, backendUrl });
+  return { ok: !stillValid, cleared: !stillValid };
+}
+
+/**
+ * Handle externally_connectable messages from /app/. Only allows auth-sync messages from the
+ * configured backend origin.
+ */
+export async function handleExternalMessage({
+  msg,
+  sender,
+  chrome,
+  fetchFn = fetch,
+  backendUrl = BACKEND_URL,
+  now = Date.now,
+}) {
+  if (!isAllowedWebOrigin(sender?.origin, backendUrl)) return { ok: false };
+  if (msg?.type === "WEB_AUTH_CHALLENGE") {
+    return createWebSyncChallenge({ chrome, now });
+  }
+  if (msg?.type === "WEB_AUTH_CODE") {
+    return completeWebSyncCode({ code: msg.code, chrome, fetchFn, backendUrl, now });
+  }
+  if (msg?.type === "WEB_AUTH_LOGOUT") {
+    return handleWebLogout({ chrome, fetchFn, backendUrl });
+  }
+  return { ok: false };
 }
