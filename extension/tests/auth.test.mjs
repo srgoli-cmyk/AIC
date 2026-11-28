@@ -4,11 +4,15 @@ import { createHash } from "node:crypto";
 import {
   authLoginUrl,
   handleAuthRedirect,
+  handleExternalMessage,
+  isAllowedWebOrigin,
+  verifySession,
   authLogout,
   startLogin,
   makeNonce,
   challengeFor,
   PENDING_KEY,
+  WEB_PENDING_KEY,
 } from "../src/auth.js";
 import { getLectures, postSync } from "../src/backend.js";
 import { syncSlides } from "../src/slides.js";
@@ -419,4 +423,108 @@ test("slides sync carries Bearer authorization header", async () => {
   const getDoc = calls.find((c) => c.url.includes("/documents"));
   assert.ok(getDoc);
   assert.equal(getDoc.init?.headers?.Authorization, "Bearer test_tok");
+});
+
+test("isAllowedWebOrigin accepts backend origin and localhost/127.0.0.1 on same port only", () => {
+  assert.equal(isAllowedWebOrigin("http://localhost:8000", BASE), true);
+  assert.equal(isAllowedWebOrigin("http://127.0.0.1:8000", BASE), true);
+  assert.equal(isAllowedWebOrigin("http://localhost:3000", BASE), false);
+  assert.equal(isAllowedWebOrigin("https://evil.example", BASE), false);
+  assert.equal(isAllowedWebOrigin("", BASE), false);
+});
+
+test("handleExternalMessage rejects foreign origins and unknown message types", async () => {
+  const h = makeChromeStorage();
+  assert.deepEqual(
+    await handleExternalMessage({
+      msg: { type: "WEB_AUTH_CHALLENGE" },
+      sender: { origin: "https://evil.example" },
+      chrome: h.chrome,
+      backendUrl: BASE,
+    }),
+    { ok: false }
+  );
+  assert.deepEqual(
+    await handleExternalMessage({
+      msg: { type: "SYNC_ALL" },
+      sender: { origin: BASE },
+      chrome: h.chrome,
+      backendUrl: BASE,
+    }),
+    { ok: false }
+  );
+});
+
+test("WEB_AUTH_CHALLENGE and WEB_AUTH_CODE hand off login without exposing tokens", async () => {
+  const h = makeChromeStorage();
+  const chalRes = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_CHALLENGE" },
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    backendUrl: BASE,
+    now: () => T0,
+  });
+  assert.equal(chalRes.ok, true);
+  assert.match(chalRes.challenge, /^[A-Za-z0-9_-]{43}$/);
+  const pending = h.session[WEB_PENDING_KEY];
+  assert.equal(await challengeFor(pending.nonce), chalRes.challenge);
+
+  const { requests, fetchFn } = counter();
+  const codeRes = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_CODE", code: "web_one_time_code" },
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    fetchFn,
+    backendUrl: BASE,
+    now: () => T0 + 1000,
+  });
+  assert.deepEqual(codeRes, { ok: true });
+  assert.equal(h.session[WEB_PENDING_KEY], undefined);
+  assert.equal(h.store.authToken, "ext_tok");
+  assert.deepEqual(JSON.parse(requests[0].init.body), {
+    code: "web_one_time_code",
+    nonce: pending.nonce,
+  });
+});
+
+test("WEB_AUTH_LOGOUT and verifySession only clear local storage when /auth/me returns 401", async () => {
+  const h = makeChromeStorage();
+  h.store.authToken = "ext_tok";
+  h.store.authUser = { id: "u", email: "a@ucsd.edu" };
+
+  // Spoofed logout while backend still says 200 does not clear storage.
+  const spoofed = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_LOGOUT" },
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    fetchFn: async () => res({ id: "u" }, { status: 200 }),
+    backendUrl: BASE,
+  });
+  assert.deepEqual(spoofed, { ok: false, cleared: false });
+  assert.equal(h.store.authToken, "ext_tok");
+
+  // Genuine logout (401 from /auth/me) clears storage.
+  const genuine = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_LOGOUT" },
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    fetchFn: async () => res({ detail: "not authenticated" }, { status: 401 }),
+    backendUrl: BASE,
+  });
+  assert.deepEqual(genuine, { ok: true, cleared: true });
+  assert.equal(h.store.authToken, undefined);
+
+  // verifySession keeps token on network error, clears on 401.
+  h.store.authToken = "ext_tok";
+  assert.equal(
+    await verifySession({
+      chrome: h.chrome,
+      fetchFn: async () => {
+        throw new Error("offline");
+      },
+      backendUrl: BASE,
+    }),
+    true
+  );
+  assert.equal(h.store.authToken, "ext_tok");
 });
