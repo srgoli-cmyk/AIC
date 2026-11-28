@@ -513,9 +513,7 @@ def extension_code(request: Request, body: ExtensionCodeRequest) -> ExtensionCod
     """Mint a short-lived single-use exchange code for an authenticated web session so /app/
     can hand off sign-in to the Chrome extension in the same browser."""
     cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
-    user = (
-        auth_db.get_user_by_session_token(cookie_token, kind="web") if cookie_token else None
-    )
+    user = auth_db.get_user_by_session_token(cookie_token, kind="web") if cookie_token else None
     if user is None:
         raise HTTPException(status_code=401, detail="not authenticated")
     group_id = auth_db.get_session_group_id(cookie_token)

@@ -540,7 +540,12 @@ def test_web_login_handoff_and_browser_scoped_logout(monkeypatch):
     client.cookies.clear()
     r = client.get("/auth/google/login?client=web", follow_redirects=False)
     state_a = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
-    assert client.get(f"/auth/google/callback?code=c&state={state_a}", follow_redirects=False).status_code == 302
+    assert (
+        client.get(
+            f"/auth/google/callback?code=c&state={state_a}", follow_redirects=False
+        ).status_code
+        == 302
+    )
     cookie_a = client.cookies.get(auth.SESSION_COOKIE_NAME)
     assert cookie_a
 
@@ -555,11 +560,16 @@ def test_web_login_handoff_and_browser_scoped_logout(monkeypatch):
     client.cookies.clear()
     r = client.get("/auth/google/login?client=web", follow_redirects=False)
     state_b = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
-    assert client.get(f"/auth/google/callback?code=c&state={state_b}", follow_redirects=False).status_code == 302
+    assert (
+        client.get(
+            f"/auth/google/callback?code=c&state={state_b}", follow_redirects=False
+        ).status_code
+        == 302
+    )
     cookie_b = client.cookies.get(auth.SESSION_COOKIE_NAME)
     assert cookie_b
 
-    # Logging out Browser A's extension revokes Browser A's web cookie too, but leaves Browser B intact.
+    # Logging out Browser A's extension revokes Browser A's web cookie too, leaving Browser B.
     assert (
         client.post("/auth/logout", headers={"Authorization": f"Bearer {ext_token_a}"}).status_code
         == 204
@@ -568,8 +578,12 @@ def test_web_login_handoff_and_browser_scoped_logout(monkeypatch):
         client.get("/auth/me", headers={"Authorization": f"Bearer {ext_token_a}"}).status_code
         == 401
     )
-    assert client.get("/auth/me", cookies={auth.SESSION_COOKIE_NAME: cookie_a}).status_code == 401
-    assert client.get("/auth/me", cookies={auth.SESSION_COOKIE_NAME: cookie_b}).status_code == 200
+    client.cookies.clear()
+    client.cookies.set(auth.SESSION_COOKIE_NAME, cookie_a)
+    assert client.get("/auth/me").status_code == 401
+    client.cookies.clear()
+    client.cookies.set(auth.SESSION_COOKIE_NAME, cookie_b)
+    assert client.get("/auth/me").status_code == 200
 
 
 @pytest.mark.integration
