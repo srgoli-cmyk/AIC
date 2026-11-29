@@ -6,6 +6,7 @@ import { loginErrorText } from "./loginerrors.js";
 import { answerHtml, renderMath, safeUrl, slidesLinkText, sourceLabel, sourceUrl, streamingHtml } from "./render.js";
 import { hideStudy, showStudy, STUDY } from "./study.js";
 import { hideSlidesPanel, showSlidesPanel } from "./site.js";
+import { hideYoutube, showYoutube } from "./youtube.js";
 
 const state = { courses: [], course: null, section: "all", lecture: null, busy: false, mode: "ask", stop: null, user: null };
 
@@ -308,7 +309,8 @@ function renderScope() {
 }
 
 // Ask, or one of the study tools. Arrow keys move between the tabs.
-const MODES = [["ask", "Ask"], ...Object.entries(STUDY).map(([id, s]) => [id, s.tab])];
+const MODES = [["ask", "Ask"], ...Object.entries(STUDY).map(([id, s]) => [id, s.tab]), ["youtube", "YouTube"]];
+const modes = () => (api.demo ? MODES.filter(([id]) => id !== "youtube") : MODES);
 
 function setMode(mode) {
   state.mode = mode;
@@ -319,7 +321,7 @@ function setMode(mode) {
 function renderModes() {
   keepFocus($("modes"), ".tab", () =>
     $("modes").replaceChildren(
-      ...MODES.map(([id, label]) =>
+      ...modes().map(([id, label]) =>
         el(
           "button",
           { type: "button", class: "tab", role: "tab", "aria-selected": String(state.mode === id), tabindex: state.mode === id ? "0" : "-1", on: { click: () => setMode(id) } },
@@ -329,10 +331,24 @@ function renderModes() {
     )
   );
   const asking = state.mode === "ask";
+  const videos = state.mode === "youtube";
   $("ask-pane").hidden = !asking;
-  $("study").hidden = asking;
-  if (asking) hideStudy();
+  $("study").hidden = asking || videos;
+  if (asking || videos) hideStudy();
   else showStudy(state.mode, state.lecture, setMode);
+  if (videos) showYoutube(state.course, reloadCourse);
+  else hideYoutube();
+}
+
+// After YouTube videos are added or removed: fetch the course again and redraw it.
+async function reloadCourse() {
+  const id = state.course?.course_id;
+  if (!id) return;
+  const fresh = await api.course(id);
+  if (state.course?.course_id !== id) return;
+  state.course = fresh;
+  state.lecture = fresh.lectures.find((l) => l.entry_id === state.lecture?.entry_id) || null;
+  renderCourse();
 }
 
 function selectLecture(l) {

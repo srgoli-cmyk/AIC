@@ -237,3 +237,16 @@ export async function resyncSite(courseId) {
 export async function forgetSite(courseId) {
   return call(`/courses/${enc(courseId)}/site`, { method: "DELETE" }, 10000);
 }
+
+// ---------- YouTube lectures ----------
+
+/** Add a YouTube video or playlist to the course: { kind, found, added, videos }. Minutes for a long playlist. */
+export async function addYoutube(courseId, url) {
+  const res = await call(`/courses/${enc(courseId)}/youtube`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ url }) }, 600000);
+  if (!Array.isArray(res?.videos)) throw new BackendError("The backend sent an answer this page cannot read.");
+  return res;
+}
+
+export async function removeYoutube(courseId, videoId) {
+  return call(`/courses/${enc(courseId)}/youtube/${enc(videoId)}`, { method: "DELETE" }, 10000);
+}

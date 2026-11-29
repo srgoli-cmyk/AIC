@@ -38,6 +38,9 @@ class Settings:
     # when OPENROUTER_STUDY_MODEL is empty is in study._call.
     openrouter_study_reasoning: str = os.getenv("OPENROUTER_STUDY_REASONING", "")
     openrouter_check_reasoning: str = os.getenv("OPENROUTER_CHECK_REASONING", "")
+    # Optional proxy for reading YouTube (http://user:pass@host:port). YouTube often refuses
+    # caption requests from cloud servers; a residential proxy gets around that. Empty: direct.
+    youtube_proxy_url: str = field(default=os.getenv("YOUTUBE_PROXY_URL", ""), repr=False)
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
     embedding_dim: int = int(os.getenv("EMBEDDING_DIM", "384"))
     # The one browser extension allowed to call us cross-origin (CORS), by its Chrome id: 32
