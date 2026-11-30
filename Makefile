@@ -49,14 +49,16 @@ dev-session:
 # The Chrome Web Store build: dist/extension-prod.zip, pointing at https://$(DOMAIN). The dev build in
 # extension/ stays as it is.
 DOMAIN ?=
+# The version the store builds carry (the dev manifest keeps its own).
+VERSION ?= 1.0.0
 extension-prod:
 	@test -n "$(DOMAIN)" || { echo "Usage: make extension-prod DOMAIN=ailecture.app" >&2; exit 2; }
-	python3 scripts/build_extension_prod.py --domain "$(DOMAIN)"
+	python3 scripts/build_extension_prod.py --domain "$(DOMAIN)" --version "$(VERSION)"
 	python3 scripts/check_manifest.py --prod dist/extension-prod.zip --domain "$(DOMAIN)"
 
 # The same build with the dev key kept, so it has the dev id gdgflcpoijokbdnckcojphfoinhkbbmd: for
 # teammates to load unpacked against the server until the Web Store listing exists.
 extension-team:
 	@test -n "$(DOMAIN)" || { echo "Usage: make extension-team DOMAIN=ailecture.app" >&2; exit 2; }
-	python3 scripts/build_extension_prod.py --domain "$(DOMAIN)" --team
+	python3 scripts/build_extension_prod.py --domain "$(DOMAIN)" --version "$(VERSION)" --team
 	python3 scripts/check_manifest.py --prod dist/extension-team.zip --domain "$(DOMAIN)" --team
