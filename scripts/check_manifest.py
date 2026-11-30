@@ -65,6 +65,12 @@ def check_prod(m: dict, files: set[str], config_js: str, domain: str, team: bool
     errors = common(m, CANVAS_HOSTS | {backend}, {f"https://{domain}/app/*"})
     if backend not in m.get("host_permissions", []):
         errors.append(f"host_permissions must include {backend}")
+    # The page that hands its sign-in to the extension: exactly the site's /app/, nothing else.
+    connectable = (m.get("externally_connectable") or {}).get("matches")
+    if connectable != [f"https://{domain}/app/*"]:
+        errors.append(f"externally_connectable.matches must be exactly ['https://{domain}/app/*']")
+    if set((m.get("externally_connectable") or {})) - {"matches"}:
+        errors.append("externally_connectable may only have matches")
     if team:
         key = m.get("key")
         if not isinstance(key, str) or hashlib.sha256(key.encode()).hexdigest() != EXPECTED_KEY_SHA256:
