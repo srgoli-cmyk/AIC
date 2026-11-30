@@ -545,7 +545,7 @@ async function start() {
   }
 
   updateUserHeader(state.user);
-  void api.syncLoginToExtension();
+  void api.syncLoginToExtension(state.user.id);
   route();
 }
 
@@ -624,6 +624,7 @@ async function refreshAuth() {
     if (!state.user && user) {
       state.user = user;
       updateUserHeader(state.user);
+      void api.syncLoginToExtension(user.id);
       route();
     } else if (state.user && !user) {
       state.user = null;

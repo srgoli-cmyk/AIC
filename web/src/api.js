@@ -94,15 +94,28 @@ export function loginUrl() {
   return `${BACKEND}/auth/google/login?client=web`;
 }
 
-export const EXTENSION_ID = "gdgflcpoijokbdnckcojphfoinhkbbmd";
+// The extension ids this backend trusts (env EXTENSION_ID: the team build and the Web Store build).
+// Asked once; an empty list means the page never talks to an extension.
+let extensionIdsPromise = null;
+export function extensionIds() {
+  if (demo) return Promise.resolve([]);
+  extensionIdsPromise ??= call("/auth/extension/ids", {}, 5000)
+    .then((res) => (Array.isArray(res?.ids) ? res.ids.filter((id) => typeof id === "string" && /^[a-p]{32}$/.test(id)) : []))
+    .catch(() => {
+      extensionIdsPromise = null; // try again next time
+      return [];
+    });
+  return extensionIdsPromise;
+}
 
 export async function requestExtensionCode(challenge) {
   return call("/auth/extension/code", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ challenge }) }, 5000);
 }
 
-export function sendToExtension(msg, extensionId = EXTENSION_ID) {
+/** Send a message to one extension id. Resolves to its reply, or null if it is not installed or does not answer. */
+export function sendToExtension(msg, extensionId) {
   const send = globalThis.chrome?.runtime?.sendMessage;
-  if (typeof send !== "function") return Promise.resolve(null);
+  if (typeof send !== "function" || !extensionId) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -129,21 +142,32 @@ export function sendToExtension(msg, extensionId = EXTENSION_ID) {
   });
 }
 
-export async function syncLoginToExtension() {
+/**
+ * Hand this page's sign-in to the installed extension. Tries each trusted id; the first that
+ * answers is used. The extension answers `paired` when it is already signed in as `userId`, and
+ * then nothing more happens (no new code, no new extension session).
+ */
+export async function syncLoginToExtension(userId) {
   try {
-    const chal = await sendToExtension({ type: "WEB_AUTH_CHALLENGE" });
-    if (!chal?.ok || !chal.challenge) return false;
-    const res = await requestExtensionCode(chal.challenge);
-    if (!res?.code) return false;
-    const done = await sendToExtension({ type: "WEB_AUTH_CODE", code: res.code });
-    return Boolean(done?.ok);
+    for (const id of await extensionIds()) {
+      const chal = await sendToExtension({ type: "WEB_AUTH_CHALLENGE", userId }, id);
+      if (!chal?.ok) continue;
+      if (chal.paired) return true;
+      if (!chal.challenge) return false;
+      const res = await requestExtensionCode(chal.challenge);
+      if (!res?.code) return false;
+      const done = await sendToExtension({ type: "WEB_AUTH_CODE", code: res.code }, id);
+      return Boolean(done?.ok);
+    }
+    return false;
   } catch {
     return false;
   }
 }
 
 export async function syncLogoutToExtension() {
-  await sendToExtension({ type: "WEB_AUTH_LOGOUT" });
+  const ids = await extensionIds();
+  await Promise.all(ids.map((id) => sendToExtension({ type: "WEB_AUTH_LOGOUT" }, id)));
 }
 
 export async function health() {

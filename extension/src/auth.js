@@ -232,6 +232,7 @@ export async function completeWebSyncCode({
     return { ok: false };
   }
   try {
+    const { authToken: oldToken } = await chrome.storage.local.get("authToken");
     const res = await fetchFn(`${backendUrl}/auth/extension/exchange`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -244,6 +245,17 @@ export async function completeWebSyncCode({
       authUser: data.user,
       authError: null,
     });
+    // Revoke the replaced session after the new one is stored; best effort.
+    if (typeof oldToken === "string" && oldToken && oldToken !== data.token) {
+      try {
+        await fetchFn(`${backendUrl}/auth/logout`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${oldToken}` },
+        });
+      } catch {
+        // Old session expires on its own
+      }
+    }
     return { ok: true };
   } catch {
     return { ok: false };
@@ -295,6 +307,25 @@ export async function handleExternalMessage({
 }) {
   if (!isAllowedWebOrigin(sender?.origin, backendUrl)) return { ok: false };
   if (msg?.type === "WEB_AUTH_CHALLENGE") {
+    const userId =
+      typeof msg.userId === "string" && msg.userId.length > 0 && msg.userId.length <= 100
+        ? msg.userId
+        : null;
+    if (userId) {
+      try {
+        const { authToken, authUser } = await chrome.storage.local.get(["authToken", "authUser"]);
+        if (
+          authToken &&
+          typeof authUser?.id === "string" &&
+          authUser.id === userId &&
+          (await verifySession({ chrome, fetchFn, backendUrl }))
+        ) {
+          return { ok: true, paired: true };
+        }
+      } catch {
+        // Fall through to a normal challenge
+      }
+    }
     return createWebSyncChallenge({ chrome, now });
   }
   if (msg?.type === "WEB_AUTH_CODE") {
