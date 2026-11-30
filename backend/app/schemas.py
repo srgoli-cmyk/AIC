@@ -262,6 +262,10 @@ class ExtensionCodeResponse(BaseModel):
     code: str
 
 
+class ExtensionIdsResponse(BaseModel):
+    ids: list[str]
+
+
 class ExtensionExchangeRequest(_Strict):
     code: str = Field(min_length=1, max_length=200)
     # The raw nonce. Its format is not checked here: a malformed one must reach the exchange so it

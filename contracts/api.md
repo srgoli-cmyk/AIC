@@ -24,9 +24,9 @@ Clients authenticate in one of two ways:
 Student data (courses, lectures, documents, chunks) is private per student.
 
 ### Origins and CORS
-- CORS allows exactly one cross-origin caller, the extension at `chrome-extension://<extension id>` (env `EXTENSION_ID`). Responses never carry `Access-Control-Allow-Credentials`. Allowed request headers are `Content-Type` and `Authorization`.
+- CORS allows only our extensions as cross-origin callers: `chrome-extension://<id>` for each id in env `EXTENSION_ID`, a comma-separated list (the team build's id and the Chrome Web Store id). Entries that are not 32 letters `a`-`p` are ignored, with a warning that names the setting but not the value. Responses never carry `Access-Control-Allow-Credentials`. Allowed request headers are `Content-Type` and `Authorization`.
 - Every `POST`, `PUT` and `DELETE` is checked before the body is read. It is accepted if it has no `Origin` header, if `Origin` equals the backend's own origin (request scheme and `Host`), or if it has a valid `Authorization: Bearer <token>`. Otherwise the response is `403 {"detail": "origin not allowed"}` and nothing runs.
-- `POST /auth/extension/exchange` is not checked: it takes no cookie or token, and the one-time code and nonce protect it.
+- `POST /auth/extension/exchange` takes no cookie or token, and the one-time code and nonce protect it. It is accepted with no `Origin`, the backend's own origin, or one of the `EXTENSION_ID` extension origins; any other `Origin` gets the same `403`.
 - Browser pages use the `aic_session` cookie and must be served by the backend (`/app/`).
 
 ### GET /auth/google/login
@@ -48,6 +48,13 @@ Handles Google's OAuth redirect (`code`, `state`). Exchanges `code` with Google'
 ### GET /auth/extension/done
 Minimal landing page for the extension login tab (`?code=...` or `?error=...`). The Chrome extension watches this URL via `chrome.tabs.onUpdated`, exchanges `code` via `POST /auth/extension/exchange`, and closes the tab.
 
+### GET /auth/extension/ids
+Public. The extension ids this backend trusts, from `EXTENSION_ID`, in order (invalid entries left out). The `/app/` page uses them to find the installed extension.
+Response `200`:
+```json
+{"ids": ["gdgflcpoijokbdnckcojphfoinhkbbmd"]}
+```
+
 ### POST /auth/extension/code
 Mints a short-lived single-use exchange code for an already signed-in web session (`aic_session` cookie), so `/app/` can hand off login to the Chrome extension in the same browser via `externally_connectable`. Same-origin only (`OriginCheckMiddleware`).
 Body:
@@ -60,6 +67,8 @@ Response `200`:
 {"code": "<one-time-code>"}
 ```
 `401 {"detail": "not authenticated"}` when not signed in with a valid `aic_session` web cookie.
+
+The page asks each trusted extension id for a challenge (`{"type": "WEB_AUTH_CHALLENGE", "userId": "<student id>"}`). An extension already signed in as that student answers `{"ok": true, "paired": true}` and nothing more happens; otherwise it answers `{"ok": true, "challenge": "..."}`, the page calls this endpoint, and sends `{"type": "WEB_AUTH_CODE", "code": "..."}`. The extension exchanges the code and then revokes the token it held before, if any. On sign-out the page sends `{"type": "WEB_AUTH_LOGOUT"}` to every trusted id. Only pages matching the manifest's `externally_connectable` (`https://<domain>/app/*` in production builds) can send these messages, and the extension also checks the sender's origin.
 
 ### POST /auth/extension/exchange
 Body:

@@ -121,8 +121,8 @@ Fill in every `CHANGE_ME`:
 - `POSTGRES_PASSWORD`: from `openssl rand -base64 32 | tr -d '/+='`.
 - `SESSION_SECRET`: from `openssl rand -base64 48`. Use a new value here, not your local one.
 - `ACME_EMAIL`, `OPENROUTER_API_KEY`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
-- `EXTENSION_ID`: the Chrome Web Store id. Until the extension is published, put the dev id
-  `gdgflcpoijokbdnckcojphfoinhkbbmd` and change it later (section 9).
+- `EXTENSION_ID`: our extension ids, comma-separated. It starts as the team build's id
+  `gdgflcpoijokbdnckcojphfoinhkbbmd`; add the Chrome Web Store id once it exists (section 9).
 
 ## 6. Start
 ```bash
@@ -182,10 +182,11 @@ For the Web Store, on your computer:
 make extension-prod DOMAIN=ailecture.app     # writes dist/extension-prod.zip
 ```
 Upload `dist/extension-prod.zip` in the Chrome Web Store developer dashboard, with
-`https://ailecture.app/privacy` as the privacy policy. Once the store shows the extension's id, set
-it on the server and restart the backend:
+`https://ailecture.app/privacy` as the privacy policy. Once the store shows the extension's id, add
+it on the server, keeping the team id so teammates' unpacked builds still work, and restart the
+backend:
 ```bash
-nano ~/aic/.env                               # EXTENSION_ID=<the store id>
+nano ~/aic/.env      # EXTENSION_ID=gdgflcpoijokbdnckcojphfoinhkbbmd,<the store id>
 docker compose -f docker-compose.prod.yml up -d backend
 ```
 

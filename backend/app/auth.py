@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import auth_db
+from . import auth_db, config
 from .config import settings
 from .schemas import (
     AuthUser,
@@ -29,6 +29,7 @@ from .schemas import (
     ExtensionCodeResponse,
     ExtensionExchangeRequest,
     ExtensionExchangeResponse,
+    ExtensionIdsResponse,
 )
 
 log = logging.getLogger("aic")
@@ -506,6 +507,13 @@ def extension_done(code: str | None = None, error: str | None = None):
 </body>
 </html>"""
     return HTMLResponse(content=html_content)
+
+
+@router.get("/extension/ids", response_model=ExtensionIdsResponse)
+def extension_ids() -> ExtensionIdsResponse:
+    """The configured extension ids, in order. Public: the ids are not secret, and the /app/ page
+    uses them to find the installed extension."""
+    return ExtensionIdsResponse(ids=list(config.EXTENSION_IDS))
 
 
 @router.post("/extension/code", response_model=ExtensionCodeResponse)
