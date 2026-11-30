@@ -26,7 +26,9 @@ from .schemas import AskResponse, Source
 
 log = logging.getLogger("aic")
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+# Default https://openrouter.ai/api/v1/chat/completions; OPENROUTER_BASE_URL can point a local
+# load-test stub here (config.openrouter_base_url only accepts https or localhost http).
+OPENROUTER_URL = settings.openrouter_base_url + "/chat/completions"
 TEMPERATURE = 0.1
 # A step-by-step explanation with a few citations and some LaTeX can run several hundred tokens;
 # this caps cost and stops a runaway reply. A reply that hits the cap is cut off (and logged).
@@ -56,7 +58,7 @@ class RequestRejected(AnswerUnavailable):
 
 
 class SearchUnavailable(Exception):
-    """The embedding model could not be loaded, so the question cannot be searched."""
+    """Embeddings are unavailable (no key, refused, failing), so the question cannot be searched."""
 
 
 # --- retrieval helpers (pure) ---
@@ -636,7 +638,7 @@ def prepare(
     try:
         query_vector = embeddings.embed_query(question)
     except embeddings.ModelLoadError as exc:
-        log.error("search unavailable: embedding model not loaded (%s)", exc.cause)
+        log.error("search unavailable: embeddings unavailable (%s)", exc.cause)
         raise SearchUnavailable from None
     # Over-fetch: de-duplication removes rows, and the closest rows are often neighbours.
     limit = max(top_k * 4, 40)

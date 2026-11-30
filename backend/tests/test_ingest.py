@@ -66,6 +66,7 @@ def _chunk_ids():
 @pytest.fixture
 def no_ingestion(monkeypatch):
     """Let /sync store data without the background ingestion, to drive it by hand."""
+    monkeypatch.setattr(ingest, "submit_course", lambda course_id, *, user_id: None)
     monkeypatch.setattr(ingest, "ingest_course", lambda course_id, *, user_id: None)
 
 
@@ -76,7 +77,7 @@ def test_sync_chunks_fixture_with_correct_timestamps_and_marks_course_indexed():
     assert _chunks(E1) == [(0.0, 30.0), (60.0, 95.0)]
     assert _chunks(E2) == [(0.0, 40.0)]
     assert _indexed() is True
-    assert _query("SELECT DISTINCT vector_dims(embedding) FROM chunks") == [(384,)]
+    assert _query("SELECT DISTINCT vector_dims(embedding) FROM chunks") == [(1536,)]
     texts = _query("SELECT text FROM chunks WHERE entry_id = :e ORDER BY start_sec", {"e": E1})
     assert texts[0][0].startswith("Okay, today we look at derivatives of products.")
 
@@ -169,14 +170,16 @@ def test_failed_ingestion_does_not_fail_sync_logs_type_only_and_is_retried(monke
 
 
 @pytest.mark.integration
-def test_missing_ml_dependencies_stop_the_run_with_one_log_line(monkeypatch, caplog):
-    monkeypatch.setattr(embeddings, "_load", embeddings._load.real)
-    monkeypatch.setattr(embeddings, "_model", None)
-    monkeypatch.setitem(sys.modules, "sentence_transformers", None)  # the import fails
+def test_no_api_key_stops_the_run_with_two_log_lines_and_leaves_lectures_due(monkeypatch, caplog):
+    monkeypatch.setattr(embeddings, "settings", replace(embeddings.settings, openrouter_api_key=""))
     with caplog.at_level(logging.ERROR, logger="aic"):
         _sync(SAMPLE)
     errors = [r.getMessage() for r in caplog.records if r.name == "aic"]
-    assert errors == ["ingestion stopped: embedding model not loaded (ModuleNotFoundError)"]
+    # One line says why (logged once per process), one says ingestion stopped.
+    assert errors == [
+        "embeddings unavailable: OPENROUTER_API_KEY is not set",
+        "ingestion stopped: embeddings unavailable (NoApiKey)",
+    ]
     assert _indexed() is False
     assert _query("SELECT count(*) FROM lectures WHERE chunked_hash IS NULL") == [(2,)]
 
@@ -193,7 +196,7 @@ def test_model_load_failure_is_not_retried_for_every_lecture(monkeypatch, caplog
     with caplog.at_level(logging.ERROR, logger="aic"):
         _sync(SAMPLE)
     assert len(calls) == 1  # the second lecture was never tried
-    assert "embedding model not loaded (OSError)" in caplog.text
+    assert "embeddings unavailable (OSError)" in caplog.text
     assert _indexed() is False
 
 
@@ -217,7 +220,7 @@ def test_ingestion_is_queued_not_run_inline(no_ingestion):
     assert response.status == "accepted"
     assert len(background.tasks) == 1
     task = background.tasks[0]
-    assert task.func is ingest.ingest_course
+    assert task.func is ingest.submit_course
     assert task.args == (CID,) and task.kwargs == {"user_id": UID}
     assert _query("SELECT count(*) FROM chunks") == [(0,)]
     assert _indexed() is False
@@ -386,25 +389,14 @@ def test_huge_lecture_number_is_stored_as_null():
 # --- no database needed ---
 
 
-def test_embed_sends_one_normalized_batch(fake_model):
-    vectors = embeddings.embed(["a", "b", "c"])
-    assert len(vectors) == 3 and all(len(v) == 384 for v in vectors)
-    assert len(fake_model.calls) == 1
-    assert fake_model.calls[0][1]["normalize_embeddings"] is True
-
-
-def test_embed_of_nothing_does_not_load_the_model(monkeypatch):
-    def fail():
-        raise AssertionError("model loaded")
-
-    monkeypatch.setattr(embeddings, "_load", fail)
-    assert embeddings.embed([]) == []
-
-
-def test_importing_the_app_does_not_import_sentence_transformers():
+def test_importing_the_app_does_not_import_any_local_ml_library():
     import subprocess
 
-    code = "import sys, app.main; sys.exit('sentence_transformers' in sys.modules)"
+    code = (
+        "import sys, app.main; "
+        "banned = ('sentence_transformers', 'torch', 'transformers'); "
+        "sys.exit(any(m in sys.modules for m in banned))"
+    )
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0  # noqa: S603
 
 
@@ -417,31 +409,6 @@ def test_ingest_course_never_raises_when_the_database_is_down(monkeypatch, caplo
         run_ingestion(CID)
     assert f"ingestion of course {CID} failed: ConnectionError" in caplog.text
     assert "hunter2" not in caplog.text
-
-
-def test_model_is_built_once_with_the_configured_name_and_normalized_output(monkeypatch):
-    built = []
-
-    class StubModel:
-        def __init__(self, name):
-            built.append(name)
-            self.kwargs = []
-
-        def encode(self, texts, **kwargs):
-            self.kwargs.append(kwargs)
-            return [[0.0] * 384 for _ in texts]
-
-    stub = type(sys)("sentence_transformers")
-    stub.SentenceTransformer = StubModel
-    monkeypatch.setitem(sys.modules, "sentence_transformers", stub)
-    monkeypatch.setattr(embeddings, "_load", embeddings._load.real)
-    monkeypatch.setattr(embeddings, "_model", None)
-
-    embeddings.embed(["one"])
-    embeddings.embed(["two", "three"])
-    assert built == [embeddings.settings.embedding_model]
-    assert embeddings._model.kwargs[0]["normalize_embeddings"] is True
-    assert len(embeddings._model.kwargs) == 2
 
 
 # --- the re-chunk hash covers captions, chunker version and model name ---

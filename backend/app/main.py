@@ -24,6 +24,7 @@ from . import (
     answer,
     auth,
     auth_db,
+    backfill,
     coursesite,
     db,
     embeddings,
@@ -93,14 +94,22 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             auth_db.purge_expired()
         except Exception as exc:
             log.warning("purge of expired sessions failed at startup: %s", type(exc).__name__)
-    # Load the embedding model now, off the event loop, so the first question is not slow. A
-    # failure must not stop the app: a request that needs the model tries to load it again and
-    # answers 503 if that fails too. Only the error type is logged, never its message.
+    # Embeddings are an API call: nothing to load, warm_up only checks that a key is set. A failure
+    # must not stop the app: a request that needs embeddings answers 503. Only the error type is
+    # logged, never its message.
     try:
-        await run_in_threadpool(embeddings.warm_up)
+        embeddings.warm_up()
     except Exception as exc:
-        log.error("embedding model warm-up failed: %s", type(exc).__name__)
-    yield
+        log.error("embedding warm-up failed: %s", type(exc).__name__)
+    else:
+        # Embed old data that lost its vectors in the move to halfvec(1536), in a daemon thread:
+        # startup and /ask do not wait for it, and a restart resumes where it stopped.
+        backfill.start()
+    try:
+        yield
+    finally:
+        backfill.stop_event.set()
+        ingest.shutdown()
 
 
 app = FastAPI(title="AI Lecture Search", version="0.0.1", lifespan=lifespan)
@@ -133,7 +142,7 @@ CurrentUser = Annotated[auth_db.UserRecord, Depends(auth.require_user)]
 
 
 def _embed_document_job(doc_id: str, *, user_id: str) -> None:
-    slides.embed_document(doc_id, user_id=user_id)
+    ingest.submit_document(doc_id, user_id=user_id)
 
 
 @app.exception_handler(OperationalError)
@@ -187,7 +196,7 @@ def sync(
 ) -> SyncResponse:
     cid, skipped = db.save_sync(payload, user_id=current_user.id)
     # Chunking and embedding run after the response is sent; their failures never fail the sync.
-    background.add_task(ingest.ingest_course, cid, user_id=current_user.id)
+    background.add_task(ingest.submit_course, cid, user_id=current_user.id)
     # Counts what was received, not what was newly stored.
     return SyncResponse(
         course_id=cid,
@@ -565,7 +574,7 @@ def add_youtube(
     except db.ValueRejected:
         raise HTTPException(status_code=422, detail="captions could not be stored") from None
     if stored:
-        background.add_task(ingest.ingest_course, course_id, user_id=current_user.id)
+        background.add_task(ingest.submit_course, course_id, user_id=current_user.id)
     return YouTubeAdded(
         kind=link.kind,
         found=len(fetched),

@@ -34,7 +34,7 @@ MAX_PAGES = 400
 # A slide is a few hundred characters; a page of typed notes is about 3,000.
 MAX_PAGE_CHARS = 20_000
 MAX_TOTAL_CHARS = 1_500_000
-# Close to what the embedding model reads (512 tokens), like a lecture chunk.
+# About 400 tokens, like a lecture chunk.
 CHUNK_CHARS = 1500
 # A page with less text than this is a picture or a title; nothing to search.
 MIN_PAGE_CHARS = 20
@@ -42,7 +42,7 @@ MIN_PAGE_CHARS = 20
 # file cannot expand into gigabytes.
 MAX_UNPACKED_BYTES = 300 * 1024 * 1024
 MAX_ZIP_ENTRIES = 5000
-EMBED_BATCH = 32
+EMBED_BATCH = 288  # three full embedding requests (embeddings.BATCH_TEXTS each) per round
 # Scanned PDFs: when at least this share of the pages has no text, the pages are pictures of
 # text and a vision model reads them. Decks with a few picture slides are left alone.
 SCANNED_SHARE = 0.8
@@ -530,20 +530,32 @@ def store(
 def embed_document(doc_id: str, *, user_id: str) -> None:
     """Embed the document's chunks that have no vector yet. Runs in the background after an
     upload; never raises."""
+    chunks = 0
     try:
-        while True:
-            pending = db.doc_chunks_without_embedding(doc_id, EMBED_BATCH, user_id=user_id)
-            if not pending:
-                return
-            vectors = embeddings.embed([text for _, text in pending])
-            if len(vectors) != len(pending) or any(
-                len(v) != settings.embedding_dim for v in vectors
-            ):
-                raise ValueError("embedding dimension")
-            db.set_doc_embeddings(
-                [(chunk_id, v) for (chunk_id, _), v in zip(pending, vectors, strict=True)]
+        with embeddings.track() as tally:
+            while True:
+                pending = db.doc_chunks_without_embedding(doc_id, EMBED_BATCH, user_id=user_id)
+                if not pending:
+                    break
+                vectors = embeddings.embed([text for _, text in pending])
+                if len(vectors) != len(pending) or any(
+                    len(v) != settings.embedding_dim for v in vectors
+                ):
+                    raise ValueError("embedding dimension")
+                db.set_doc_embeddings(
+                    [(chunk_id, v) for (chunk_id, _), v in zip(pending, vectors, strict=True)]
+                )
+                chunks += len(pending)
+        if tally.requests:
+            log.info(
+                "embeddings document=%s chunks=%d requests=%d tokens=%d cost_usd=%.4f",
+                doc_id,
+                chunks,
+                tally.requests,
+                tally.tokens,
+                tally.cost_usd,
             )
     except embeddings.ModelLoadError as exc:
-        log.error("document %s not embedded: embedding model not loaded (%s)", doc_id, exc.cause)
+        log.error("document %s not embedded: embeddings unavailable (%s)", doc_id, exc.cause)
     except Exception as exc:
         log.error("document %s not embedded: %s", doc_id, type(exc).__name__)

@@ -117,19 +117,19 @@ def _other(me: str) -> str:
 def _question_matching(text: str) -> str:
     """A question whose fake query vector is the same as the fake vector of `text`, so that
     passage is the closest possible match (distance 0). The fake vector is one-hot at
-    sum(ord) % dim, and the query is embedded with the search prefix."""
+    sum(ord) % dim, and the query is embedded as written."""
     dim = settings.embedding_dim
     wanted = sum(map(ord, text)) % dim
     base = "Explain this please: "
     # Pad with characters whose codes add up to the missing amount (plus a multiple of dim).
-    missing = (wanted - sum(map(ord, embeddings.QUERY_PREFIX + base))) % dim + dim
+    missing = (wanted - sum(map(ord, base))) % dim + dim
     pad = ""
     while missing > 244:  # keep the last two characters inside printable ASCII (32..122)
         pad += "z"
         missing -= 122
     pad += chr(missing // 2) + chr(missing - missing // 2)
     question = base + pad
-    assert sum(map(ord, embeddings.QUERY_PREFIX + question)) % dim == wanted
+    assert sum(map(ord, question)) % dim == wanted
     return question
 
 

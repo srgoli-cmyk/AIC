@@ -589,12 +589,10 @@ def test_tests_run_with_no_api_key():
 # --- query embedding ---
 
 
-def test_question_is_embedded_with_the_query_prefix_and_passages_are_not(fake_model):
+def test_question_and_passages_are_embedded_without_any_prefix(fake_model):
     embeddings.embed_query("what is a derivative?")
     embeddings.embed(["a passage"])
-    assert fake_model.texts[-2] == embeddings.QUERY_PREFIX + "what is a derivative?"
-    assert fake_model.texts[-1] == "a passage"
-    assert embeddings.QUERY_PREFIX == "Represent this sentence for searching relevant passages: "
+    assert fake_model.texts[-2:] == ["what is a derivative?", "a passage"]
 
 
 def test_pgvector_iterative_scan_needs_0_8():
@@ -643,8 +641,8 @@ def test_sync_then_ask_returns_cited_sources_in_the_contract_shape(llm, fake_mod
     assert first.url == SAMPLE["lectures"][0]["media_url"] + "?st=0"
     assert first.lecture_title == SAMPLE["lectures"][0]["title"]
     assert first.snippet.startswith("Okay, today we look at derivatives")
-    # The question was embedded with the instruction prefix.
-    assert fake_model.texts[-1] == embeddings.QUERY_PREFIX + "What is the product rule?"
+    # The question was embedded as written.
+    assert fake_model.texts[-1] == "What is the product rule?"
     # The prompt carries the passages with their exact citation labels.
     assert "[Lecture 8, 0:00]" in llm.user_prompt and "[Lecture 8, 1:00]" in llm.user_prompt
 
@@ -737,10 +735,10 @@ def test_model_failures_are_502_and_leak_nothing(monkeypatch, with_key, caplog):
 def test_embedding_model_failure_is_503(llm, monkeypatch):
     _sync()
 
-    def broken(texts):
-        raise embeddings.ModelLoadError("OSError")
+    def broken(question):
+        raise embeddings.ModelLoadError("HTTP402")
 
-    monkeypatch.setattr(embeddings, "embed", broken)
+    monkeypatch.setattr(embeddings, "embed_query", broken)
     r = _ask()
     assert r.status_code == 503
     assert r.json() == {"detail": "search service unavailable"}
