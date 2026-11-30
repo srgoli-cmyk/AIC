@@ -645,3 +645,82 @@ def test_without_a_key_nothing_is_sent(vision, monkeypatch):
 
 def test_only_canvas_uploads_ask_for_ocr(vision):
     assert slides.extract_pages(_scan(2)) == ["", ""] and vision.calls == []
+
+
+# --- partly read files are stored as "(partial)" so the next sync sends them again ---
+
+
+def _store_scan(data: bytes, version: str = "v1") -> None:
+    slides.store(
+        CID,
+        "canvas-file-7",
+        source="canvas",
+        name="n",
+        url="u",
+        version=version,
+        data=data,
+        ocr=True,
+        user_id=LOCAL,
+    )
+
+
+def _stored_version() -> str:
+    (doc,) = db.list_documents(CID, user_id=LOCAL)
+    return doc.version
+
+
+def test_the_prompt_asks_for_handwriting_word_for_word():
+    assert (
+        "Copy handwritten notes, margin comments and grading remarks word for word; "
+        "never summarize them or replace them with a description." in slides.OCR_PROMPT
+    )
+
+
+@pytest.mark.integration
+def test_a_course_limit_stores_the_version_as_partial_and_a_later_upload_completes_it(
+    vision, monkeypatch
+):
+    assert client.post("/sync", json=SAMPLE).status_code == 200
+    data = _scan(3)
+    _set(monkeypatch, ocr_pages_per_course_day=2)
+    _store_scan(data)
+    assert _stored_version() == "v1 (partial)"
+    assert len(vision.calls) == 2
+    _set(monkeypatch, ocr_pages_per_course_day=10)
+    _store_scan(data)
+    assert _stored_version() == "v1"
+    assert sorted(c["page"] for c in vision.calls[2:]) == [2]  # the cache served pages 0 and 1
+
+
+@pytest.mark.integration
+def test_blank_pages_do_not_make_a_file_partial(vision):
+    assert client.post("/sync", json=SAMPLE).status_code == 200
+    vision.respond = lambda model, page: _result("" if page == 1 else PAGE_TEXT)
+    _store_scan(_scan(3))
+    assert _stored_version() == "v1"
+
+
+@pytest.mark.integration
+def test_a_failed_call_makes_a_file_partial(vision):
+    assert client.post("/sync", json=SAMPLE).status_code == 200
+
+    def respond(model, page):
+        if page == 1:
+            raise answer.AnswerUnavailable
+        return _result()
+
+    vision.respond = respond
+    _store_scan(_scan(3))
+    assert _stored_version() == "v1 (partial)"
+
+
+@pytest.mark.integration
+def test_ocr_off_with_some_cached_pages_is_partial(vision, monkeypatch):
+    assert client.post("/sync", json=SAMPLE).status_code == 200
+    data = _scan(3)
+    db.ocr_cache_put(
+        hashlib.sha256(data).hexdigest(), [(0, "cached page zero text", "m")], user_id=LOCAL
+    )
+    _set(monkeypatch, ocr_enabled=False)
+    _store_scan(data)
+    assert _stored_version() == "v1 (partial)" and vision.calls == []

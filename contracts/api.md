@@ -226,7 +226,7 @@ Response `200`, ordered by name:
 [{"doc_id": "canvas-file-7", "source": "canvas", "name": "Week 3", "url": "https://canvas.ucsd.edu/courses/999999/files/7",
   "pages": 24, "version": "184223:2026-10-01T00:00:00Z", "lecture_no": null, "indexed": true}]
 ```
-`version` is the value the sender gave; a sender skips a file whose version is unchanged. `indexed` is true once every page is searchable. `404`: the course is not synced.
+`version` is the value the sender gave; a sender skips a file whose version is unchanged. For a scanned PDF whose pages were not all read (an OCR daily limit, OCR switched off, or failed calls), `version` is the sent value followed by ` (partial)`, so the sender sends the file again on its next sync; pages already read are not read again. `indexed` is true once every page is searchable. `404`: the course is not synced.
 
 ### PUT /courses/{course_id}/documents/canvas/{canvas_file_id}?name=<file name>&version=<version>
 The body is the file itself (raw bytes, at most 40 MB). Only a real PDF or `.pptx` is read, judged by its first bytes, not by its name or `Content-Type`. Sending the same file id again replaces its pages.
