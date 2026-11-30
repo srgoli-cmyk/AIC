@@ -162,6 +162,37 @@ CREATE TABLE IF NOT EXISTS course_sites (
     FOREIGN KEY (user_id, course_id) REFERENCES courses(user_id, course_id) ON DELETE CASCADE
 );
 
+-- OCR of scanned PDFs costs money, so a page is never read twice. ocr_pages caches the text per
+-- student, keyed by the SHA-256 of the file and the 0-based page index; it is never shared between
+-- students. It deliberately does not reference a course or document, so a re-upload, a renamed
+-- file or a deleted document still finds its pages. claim_local_data does not copy it (the cache
+-- only saves money and is rebuilt on demand); it stays with usr_local.
+CREATE TABLE IF NOT EXISTS ocr_pages (
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    page         INTEGER NOT NULL,
+    text         TEXT NOT NULL,
+    model        TEXT NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, content_hash, page)
+);
+
+-- Pages sent to OCR per student, course and UTC day, with what they cost. The daily limits are
+-- enforced on `pages`, which is reserved before the calls, so they hold under concurrent uploads.
+-- course_id has no foreign key: the usage must survive deleting a course, or deleting and
+-- re-syncing would reset the day's budget.
+CREATE TABLE IF NOT EXISTS ocr_usage (
+    user_id           TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    course_id         TEXT NOT NULL,
+    day               DATE NOT NULL,
+    pages             INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens     BIGINT NOT NULL DEFAULT 0,
+    completion_tokens BIGINT NOT NULL DEFAULT 0,
+    reasoning_tokens  BIGINT NOT NULL DEFAULT 0,
+    cost_usd          NUMERIC(12,6) NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, course_id, day)
+);
+
 -- ---------------------------------------------------------------------------------------------
 -- Migration of databases created from the older schema. `CREATE TABLE IF NOT EXISTS` above does
 -- nothing on an existing table, so everything below brings an old database up to the same shape

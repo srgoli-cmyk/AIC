@@ -14,6 +14,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -47,6 +48,11 @@ class AnswerNotConfigured(Exception):
 
 class AnswerUnavailable(Exception):
     """The model call failed, timed out, or returned something unusable."""
+
+
+class RequestRejected(AnswerUnavailable):
+    """OpenRouter answered HTTP 400: the request itself (a setting such as reasoning) is not
+    accepted, so repeating it for the next page would fail the same way."""
 
 
 class SearchUnavailable(Exception):
@@ -172,6 +178,41 @@ def _reasoning_for(reasoning: str | None, setting_name: str) -> dict | None:
     return reasoning_payload(reasoning, setting_name)
 
 
+@dataclass(frozen=True)
+class LlmResult:
+    """A reply and what it cost. Unknown numbers are 0 (a missing usage block never fails)."""
+
+    text: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int = 0
+    finish_reason: str | None = None
+    cost_usd: float = 0.0
+
+
+def _count(value: Any) -> int:
+    """A token count from the usage block; anything that is not a non-negative int is 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _usage_numbers(usage: Any) -> tuple[int, int, int, float]:
+    """(prompt, completion, reasoning tokens, cost in USD) from OpenRouter's `usage` object.
+    Every field is optional; a missing or odd value is 0."""
+    if not isinstance(usage, dict):
+        return 0, 0, 0, 0.0
+    details = usage.get("completion_tokens_details")
+    reasoning = _count(details.get("reasoning_tokens")) if isinstance(details, dict) else 0
+    cost = usage.get("cost")
+    if isinstance(cost, bool) or not isinstance(cost, int | float) or not math.isfinite(cost):
+        cost = 0.0
+    return (
+        _count(usage.get("prompt_tokens")),
+        _count(usage.get("completion_tokens")),
+        reasoning,
+        max(0.0, float(cost)),
+    )
+
+
 def call_llm(
     messages: list[dict],
     *,
@@ -187,6 +228,53 @@ def call_llm(
     One attempt, no retries. The keyword options are for the study tools (app/study.py), whose
     replies are longer and are JSON. `reasoning` is a setting value ("", "off", an effort level);
     None means OPENROUTER_REASONING. `reasoning_setting` is only the name used in a warning."""
+    return _chat(
+        messages,
+        max_tokens=max_tokens,
+        json_mode=json_mode,
+        model=model,
+        timeout=timeout,
+        reasoning=reasoning,
+        reasoning_setting=reasoning_setting,
+        with_usage=False,
+    ).text
+
+
+def call_llm_usage(
+    messages: list[dict],
+    *,
+    max_tokens: int,
+    model: str,
+    timeout: float,
+    reasoning: str,
+    reasoning_setting: str,
+) -> LlmResult:
+    """Like call_llm, but asks OpenRouter for the cost (`usage.include`) and returns the token
+    counts, finish reason and cost with the text. An empty reply is a result with "" text (the
+    call was paid for), not an error. Raises AnswerUnavailable for any other failure."""
+    return _chat(
+        messages,
+        max_tokens=max_tokens,
+        json_mode=False,
+        model=model,
+        timeout=timeout,
+        reasoning=reasoning,
+        reasoning_setting=reasoning_setting,
+        with_usage=True,
+    )
+
+
+def _chat(
+    messages: list[dict],
+    *,
+    max_tokens: int,
+    json_mode: bool,
+    model: str | None,
+    timeout: float,
+    reasoning: str | None,
+    reasoning_setting: str,
+    with_usage: bool,
+) -> LlmResult:
     started = time.perf_counter()
     payload = {
         "model": model or settings.openrouter_model,
@@ -199,6 +287,8 @@ def call_llm(
         payload["reasoning"] = reasoning_value
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if with_usage:
+        payload["usage"] = {"include": True}  # OpenRouter adds usage.cost
     try:
         response = httpx.post(
             OPENROUTER_URL,
@@ -212,6 +302,8 @@ def call_llm(
         raise AnswerUnavailable from None
     if response.status_code != 200:
         log.error("answer service returned status %d", response.status_code)
+        if response.status_code == 400:
+            raise RequestRejected  # a bad request will fail again; callers may stop retrying
         raise AnswerUnavailable
     try:
         body = response.json()
@@ -219,7 +311,7 @@ def call_llm(
         content = choice["message"]["content"]
         finish_reason = choice.get("finish_reason")
         # A reply with a lone surrogate cannot be encoded for the response or the logs.
-        if not isinstance(content, str) or not content.strip():
+        if not isinstance(content, str) or (not content.strip() and not with_usage):
             raise ValueError
         content.encode("utf-8")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError) as exc:
@@ -236,7 +328,15 @@ def call_llm(
     log.info("answer tokens=%s latency_ms=%d", tokens, latency_ms)
     if finish_reason == "length":
         log.warning("answer was cut off at the token limit")  # the partial answer is still useful
-    return content.strip()
+    prompt_tokens, completion_tokens, reasoning_tokens, cost = _usage_numbers(usage)
+    return LlmResult(
+        text=content.strip(),
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        reasoning_tokens=reasoning_tokens,
+        finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        cost_usd=cost,
+    )
 
 
 async def stream_llm(

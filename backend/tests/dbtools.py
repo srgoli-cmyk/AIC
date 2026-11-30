@@ -9,6 +9,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 TABLES = (
+    "ocr_pages",
+    "ocr_usage",
     "course_sites",
     "doc_chunks",
     "documents",
