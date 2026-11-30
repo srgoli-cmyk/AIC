@@ -176,6 +176,25 @@ data: {"answer": "To find critical points, ...", "sources": [...]}
 - Lines starting with `:` are comments (keep-alives); a client ignores them.
 - Closing the connection stops the model call.
 
+## YouTube lectures
+A student can add a YouTube video, or every video of a playlist, to a synced course. Each video's captions become a lecture: `entry_id` `yt_<video id>`, `media_url` `https://www.youtube.com/watch?v=<video id>`, and source links open it at `&t=<seconds>`. `entry_id` in `/ask`, `/ask/stream` and `/study` accepts these ids as well as Kaltura ones.
+
+### POST /courses/{course_id}/youtube
+Body: `{"url": "<YouTube link>"}` (1 to 2000 characters). Only links on `youtube.com`, `www.youtube.com`, `m.youtube.com`, `music.youtube.com` and `youtu.be` are accepted; the backend reads only the video or playlist id from the link and builds the YouTube URLs itself. A link with `list=` is the playlist (YouTube's generated mixes, `list=RD...`, are not). A playlist is read up to its first 100 videos. Videos without captions are listed but not stored. Indexing runs after the response. It can take minutes for a long playlist.
+
+Response `200`:
+```json
+{"kind": "playlist", "found": 3, "added": 2, "blocked": 0,
+ "videos": [{"entry_id": "yt_abcdefghijk", "title": "Lecture 1", "has_captions": true, "blocked": false}]}
+```
+- `blocked` counts videos whose captions YouTube refused to send just now; adding the same link again later retries them.
+- `404`: the course is not synced. `422`: not a YouTube video or playlist link (the `detail` is safe to show), or the captions could not be stored.
+- `409`: this student already has a YouTube link being read. `503` with `Retry-After: 60`: too many links are being read right now.
+- `502`: YouTube could not be read (private or missing video or playlist). `503`: YouTube refused every caption request.
+
+### DELETE /courses/{course_id}/youtube/{video_id}
+Removes one YouTube lecture and its search chunks. Response `204`. `404`: the course has no such lecture. `422`: `video_id` is not 11 characters of `A-Z a-z 0-9 _ -`.
+
 ## Course documents (slides)
 PDF and PowerPoint files of a course. The extension downloads each one from Canvas and sends it here; the backend reads its text page by page, and `/ask` then searches the pages with the lectures.
 
