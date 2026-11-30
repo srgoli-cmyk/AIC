@@ -15,7 +15,7 @@
 
       <main>
         <h1>Privacy</h1>
-        <p class="muted">Last updated November 2026.</p>
+        <p class="muted">Last updated November 30, 2026.</p>
 
         <h2>What we store</h2>
         <ul>
@@ -47,6 +47,11 @@
             When you ask a question or use a study tool, the question and the passages found for it are sent to
             <a href="https://openrouter.ai/privacy">OpenRouter</a>, which passes them to an AI model to write the
             answer. Scanned slide pages are sent the same way to be read.
+          </li>
+          <li>
+            To build the search data, the text of your lecture captions and slides, and each question you ask,
+            is also sent through OpenRouter to an embedding model (OpenAI's text-embedding-3-small), which turns
+            it into numbers that the search compares. Those numbers are stored on our server next to the text.
           </li>
           <li>Sign-in goes through Google.</li>
           <li>We do not sell or share your data with anyone else, and we use no ads or tracking.</li>
