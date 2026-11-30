@@ -69,7 +69,7 @@ services:
       # The first name is also the Host the container's own health check uses.
       ALLOWED_HOSTS: ${DOMAIN}
       COOKIE_SECURE: "true"
-      EXTENSION_ID: ${EXTENSION_ID:?set EXTENSION_ID in .env (the Chrome Web Store id)}
+      EXTENSION_ID: ${EXTENSION_ID:?set EXTENSION_ID in .env (our extension ids, comma-separated)}
     # The app writes no files; libraries may use /tmp.
     read_only: true
     tmpfs:

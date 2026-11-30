@@ -21,9 +21,16 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import auth_db
+from . import auth_db, config
 from .config import settings
-from .schemas import AuthUser, ExtensionExchangeRequest, ExtensionExchangeResponse
+from .schemas import (
+    AuthUser,
+    ExtensionCodeRequest,
+    ExtensionCodeResponse,
+    ExtensionExchangeRequest,
+    ExtensionExchangeResponse,
+    ExtensionIdsResponse,
+)
 
 log = logging.getLogger("aic")
 
@@ -305,6 +312,18 @@ def google_login(
     return response
 
 
+def _set_session_cookie(response: Response, raw_session_token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_session_token,
+        max_age=settings.session_ttl_days * 86400,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+    )
+
+
 def _error_redirect(client: str, error_code: str) -> RedirectResponse:
     """Build redirect response to the web app or extension landing page on auth error."""
     if client == "extension":
@@ -396,24 +415,20 @@ async def google_callback(
         log.warning("login refused: reason=email_in_use")
         return _error_redirect(client_type, "login_failed")
 
-    # Success: extension gets a short-lived one-time code; web gets a session cookie.
+    # Success: both web and extension share a session_group_id so logout in one browser revokes
+    # both. Extension login also sets the web session cookie in the login tab.
+    group_id = auth_db.new_session_group_id()
+    raw_session_token, _ = auth_db.create_session(
+        user.id, kind="web", ttl_days=settings.session_ttl_days, session_group_id=group_id
+    )
     if client_type == "extension":
-        one_time_code = auth_db.create_extension_code(user.id, challenge, ttl_seconds=60)
+        one_time_code = auth_db.create_extension_code(
+            user.id, challenge, ttl_seconds=60, session_group_id=group_id
+        )
         res = RedirectResponse(url=f"/auth/extension/done?code={one_time_code}", status_code=302)
     else:
-        raw_session_token, _ = auth_db.create_session(
-            user.id, kind="web", ttl_days=settings.session_ttl_days
-        )
         res = RedirectResponse(url="/app/", status_code=302)
-        res.set_cookie(
-            key=SESSION_COOKIE_NAME,
-            value=raw_session_token,
-            max_age=settings.session_ttl_days * 86400,
-            path="/",
-            httponly=True,
-            samesite="lax",
-            secure=settings.cookie_secure,
-        )
+    _set_session_cookie(res, raw_session_token)
 
     res.delete_cookie(key=OAUTH_STATE_COOKIE, path="/auth/google/callback")
     return res
@@ -494,15 +509,41 @@ def extension_done(code: str | None = None, error: str | None = None):
     return HTMLResponse(content=html_content)
 
 
+@router.get("/extension/ids", response_model=ExtensionIdsResponse)
+def extension_ids() -> ExtensionIdsResponse:
+    """The configured extension ids, in order. Public: the ids are not secret, and the /app/ page
+    uses them to find the installed extension."""
+    return ExtensionIdsResponse(ids=list(config.EXTENSION_IDS))
+
+
+@router.post("/extension/code", response_model=ExtensionCodeResponse)
+def extension_code(request: Request, body: ExtensionCodeRequest) -> ExtensionCodeResponse:
+    """Mint a short-lived single-use exchange code for an authenticated web session so /app/
+    can hand off sign-in to the Chrome extension in the same browser."""
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
+    user = auth_db.get_user_by_session_token(cookie_token, kind="web") if cookie_token else None
+    if user is None:
+        raise HTTPException(status_code=401, detail="not authenticated")
+    group_id = auth_db.get_session_group_id(cookie_token)
+    one_time_code = auth_db.create_extension_code(
+        user.id, body.challenge, ttl_seconds=60, session_group_id=group_id
+    )
+    return ExtensionCodeResponse(code=one_time_code)
+
+
 @router.post("/extension/exchange", response_model=ExtensionExchangeResponse)
 def extension_exchange(body: ExtensionExchangeRequest) -> ExtensionExchangeResponse:
     """Exchange a short-lived single-use code for a persistent extension bearer token."""
-    user = auth_db.consume_extension_code(body.code, body.nonce)
-    if user is None:
+    result = auth_db.consume_extension_code_with_group(body.code, body.nonce)
+    if result is None:
         raise HTTPException(status_code=401, detail="invalid or expired code")
+    user, group_id = result
 
     token, _ = auth_db.create_session(
-        user.id, kind="extension", ttl_days=settings.extension_token_ttl_days
+        user.id,
+        kind="extension",
+        ttl_days=settings.extension_token_ttl_days,
+        session_group_id=group_id,
     )
     return ExtensionExchangeResponse(
         token=token, user=AuthUser(id=user.id, email=user.email, name=user.name)

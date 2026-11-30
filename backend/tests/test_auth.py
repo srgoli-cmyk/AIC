@@ -506,3 +506,106 @@ def test_code_without_stored_challenge_is_never_accepted():
         )
     for guess in ("", "anything", auth_db.nonce_challenge("anything")):
         assert _exchange(raw, guess).status_code == 401
+
+
+@pytest.mark.integration
+def test_extension_login_sets_paired_web_cookie_and_logout_revokes_both(monkeypatch):
+    nonce, challenge = _new_nonce()
+    code = _extension_login(monkeypatch, challenge, sub="ext-pair")
+    # Callback for client=extension also set aic_session on the test client.
+    web_cookie = client.cookies.get(auth.SESSION_COOKIE_NAME)
+    assert web_cookie
+    assert client.get("/auth/me").status_code == 200
+
+    r = _exchange(code, nonce)
+    assert r.status_code == 200
+    ext_token = r.json()["token"]
+    assert (
+        client.get("/auth/me", headers={"Authorization": f"Bearer {ext_token}"}).status_code == 200
+    )
+
+    # Logout via the web cookie revokes both web and extension sessions in this browser.
+    assert client.post("/auth/logout").status_code == 204
+    assert client.get("/auth/me").status_code == 401
+    assert (
+        client.get("/auth/me", headers={"Authorization": f"Bearer {ext_token}"}).status_code == 401
+    )
+
+
+@pytest.mark.integration
+def test_web_login_handoff_and_browser_scoped_logout(monkeypatch):
+    _mock_google(monkeypatch, "same-student", "same@ucsd.edu")
+
+    # Browser A signs in on web and hands off a code to its extension.
+    client.cookies.clear()
+    r = client.get("/auth/google/login?client=web", follow_redirects=False)
+    state_a = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+    assert (
+        client.get(
+            f"/auth/google/callback?code=c&state={state_a}", follow_redirects=False
+        ).status_code
+        == 302
+    )
+    cookie_a = client.cookies.get(auth.SESSION_COOKIE_NAME)
+    assert cookie_a
+
+    nonce_a, challenge_a = _new_nonce()
+    code_res = client.post("/auth/extension/code", json={"challenge": challenge_a})
+    assert code_res.status_code == 200
+    ext_res = _exchange(code_res.json()["code"], nonce_a)
+    assert ext_res.status_code == 200
+    ext_token_a = ext_res.json()["token"]
+
+    # Browser B signs in as the same student on web.
+    client.cookies.clear()
+    r = client.get("/auth/google/login?client=web", follow_redirects=False)
+    state_b = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+    assert (
+        client.get(
+            f"/auth/google/callback?code=c&state={state_b}", follow_redirects=False
+        ).status_code
+        == 302
+    )
+    cookie_b = client.cookies.get(auth.SESSION_COOKIE_NAME)
+    assert cookie_b
+
+    # Logging out Browser A's extension revokes Browser A's web cookie too, leaving Browser B.
+    assert (
+        client.post("/auth/logout", headers={"Authorization": f"Bearer {ext_token_a}"}).status_code
+        == 204
+    )
+    assert (
+        client.get("/auth/me", headers={"Authorization": f"Bearer {ext_token_a}"}).status_code
+        == 401
+    )
+    client.cookies.clear()
+    client.cookies.set(auth.SESSION_COOKIE_NAME, cookie_a)
+    assert client.get("/auth/me").status_code == 401
+    client.cookies.clear()
+    client.cookies.set(auth.SESSION_COOKIE_NAME, cookie_b)
+    assert client.get("/auth/me").status_code == 200
+
+
+@pytest.mark.integration
+def test_extension_code_rejects_unauthenticated_foreign_origin_and_bad_challenge(monkeypatch):
+    client.cookies.clear()
+    assert client.post("/auth/extension/code", json={"challenge": CHALLENGE}).status_code == 401
+    assert (
+        client.post(
+            "/auth/extension/code",
+            json={"challenge": CHALLENGE},
+            headers={"Origin": "https://evil.example"},
+        ).status_code
+        == 403
+    )
+
+    _mock_google(monkeypatch, "code-guard", "guard@ucsd.edu")
+    r = client.get("/auth/google/login?client=web", follow_redirects=False)
+    state = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+    client.get(f"/auth/google/callback?code=c&state={state}", follow_redirects=False)
+
+    assert client.post("/auth/extension/code", json={"challenge": "too-short"}).status_code == 422
+    assert (
+        client.post("/auth/extension/code", json={"challenge": CHALLENGE, "extra": 1}).status_code
+        == 422
+    )
