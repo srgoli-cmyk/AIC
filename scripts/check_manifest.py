@@ -21,6 +21,7 @@ CANVAS_HOSTS = {
     "https://cdnapisec.kaltura.com/*",
 }
 ALLOWED_HOSTS = CANVAS_HOSTS | {"http://localhost:8000/*"}
+DEV_CONNECTABLE = {"http://localhost:8000/app/*", "http://127.0.0.1:8000/app/*"}
 # alarms + idle: the daily auto-sync (wake up, check someone is at the computer). Neither gives
 # host access or shows an install warning.
 ALLOWED_PERMISSIONS = {"scripting", "tabs", "storage", "alarms", "idle"}
@@ -30,13 +31,17 @@ EXPECTED_KEY_SHA256 = "bedd827b60d14db8246a35bd1a4dab1b8168a878085788f009718522d
 PROD_NAME = "AI Lecture Search"
 
 
-def common(m: dict, hosts: set[str]) -> list[str]:
+def common(m: dict, hosts: set[str], connectable: set[str]) -> list[str]:
     errors = []
     if m.get("manifest_version") != 3:
         errors.append("manifest_version must be 3")
     extra_hosts = set(m.get("host_permissions", [])) - hosts
     if extra_hosts:
         errors.append(f"host_permissions not allowed: {sorted(extra_hosts)}")
+    ec = m.get("externally_connectable") or {}
+    extra_ec = set(ec.get("matches", [])) - connectable
+    if extra_ec:
+        errors.append(f"externally_connectable not allowed: {sorted(extra_ec)}")
     extra_perms = set(m.get("permissions", [])) - ALLOWED_PERMISSIONS
     if extra_perms:
         errors.append(f"permissions not allowed: {sorted(extra_perms)}")
@@ -48,7 +53,7 @@ def common(m: dict, hosts: set[str]) -> list[str]:
 
 
 def check_dev(m: dict) -> list[str]:
-    errors = common(m, ALLOWED_HOSTS)
+    errors = common(m, ALLOWED_HOSTS, DEV_CONNECTABLE)
     key = m.get("key")
     if not isinstance(key, str) or hashlib.sha256(key.encode()).hexdigest() != EXPECTED_KEY_SHA256:
         errors.append("manifest key missing or changed (the extension id would change)")
@@ -57,9 +62,15 @@ def check_dev(m: dict) -> list[str]:
 
 def check_prod(m: dict, files: set[str], config_js: str, domain: str, team: bool = False) -> list[str]:
     backend = f"https://{domain}/*"
-    errors = common(m, CANVAS_HOSTS | {backend})
+    errors = common(m, CANVAS_HOSTS | {backend}, {f"https://{domain}/app/*"})
     if backend not in m.get("host_permissions", []):
         errors.append(f"host_permissions must include {backend}")
+    # The page that hands its sign-in to the extension: exactly the site's /app/, nothing else.
+    connectable = (m.get("externally_connectable") or {}).get("matches")
+    if connectable != [f"https://{domain}/app/*"]:
+        errors.append(f"externally_connectable.matches must be exactly ['https://{domain}/app/*']")
+    if set((m.get("externally_connectable") or {})) - {"matches"}:
+        errors.append("externally_connectable may only have matches")
     if team:
         key = m.get("key")
         if not isinstance(key, str) or hashlib.sha256(key.encode()).hexdigest() != EXPECTED_KEY_SHA256:

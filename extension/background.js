@@ -1,5 +1,5 @@
 // Service worker: thin wiring between the popup, the daily auto-sync and the sync controller.
-import { handleAuthRedirect, startLogin } from "./src/auth.js";
+import { handleAuthRedirect, handleExternalMessage, startLogin } from "./src/auth.js";
 import { ALARM, ALARM_MINUTES, IDLE_SECONDS, badge, pickDue } from "./src/auto.js";
 import { BACKEND_URL } from "./src/config.js";
 import { createController } from "./src/controller.js";
@@ -81,4 +81,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!pending) return false;
   pending.then(sendResponse).catch(() => sendResponse({ ok: false, error: "Request failed." }));
   return true; // keep the channel open for the async response
+});
+
+chrome.runtime.onMessageExternal?.addListener((msg, sender, sendResponse) => {
+  handleExternalMessage({ msg, sender, chrome, fetchFn: fetch, backendUrl: BACKEND_URL })
+    .then(sendResponse)
+    .catch(() => sendResponse({ ok: false }));
+  return true;
 });

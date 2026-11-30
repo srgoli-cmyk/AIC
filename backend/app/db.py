@@ -600,6 +600,72 @@ def get_course(course_id: str, *, user_id: str) -> CourseDetail | None:
         )
 
 
+def save_lectures(course_id: str, rows: list[dict], *, user_id: str) -> list[str]:
+    """Upsert lectures that did not come from a Canvas sync (YouTube) into an existing course.
+    Each row has entry_id, title, duration_sec, media_url and captions_srt. Returns the entry ids
+    stored; a lecture already stored under another course of this student is left alone and is
+    not returned. Marks the course not indexed when something is now due, like save_sync."""
+    ensure_schema()
+    if not rows:
+        return []
+    values = {}
+    for r in rows:
+        number, section = parse_title(r["title"])
+        values[r["entry_id"]] = {
+            "user_id": user_id,
+            "course_id": course_id,
+            "lecture_no": number,
+            "section": section,
+            "recorded_at": None,
+            "recorded_start": None,
+            **r,
+        }
+    try:
+        with Session(engine) as session, session.begin():
+            lecture = insert(Lecture)
+            stored = session.execute(
+                lecture.on_conflict_do_update(
+                    index_elements=[Lecture.user_id, Lecture.entry_id],
+                    where=Lecture.course_id == lecture.excluded.course_id,
+                    set_={
+                        "title": lecture.excluded.title,
+                        "lecture_no": lecture.excluded.lecture_no,
+                        "section": lecture.excluded.section,
+                        "duration_sec": lecture.excluded.duration_sec,
+                        "media_url": lecture.excluded.media_url,
+                        "captions_srt": lecture.excluded.captions_srt,
+                    },
+                ).returning(Lecture.entry_id),
+                list(values.values()),
+            )
+            ids = list(stored.scalars().all())
+            session.execute(
+                update(Course)
+                .where(Course.user_id == user_id, Course.course_id == course_id, _has_due_lecture())
+                .values(indexed=False)
+            )
+    except DataError as exc:
+        log.warning(
+            "value rejected by the database (sqlstate=%s)", getattr(exc.orig, "sqlstate", None)
+        )
+        raise ValueRejected from None
+    return ids
+
+
+def delete_lecture(course_id: str, entry_id: str, *, user_id: str) -> bool:
+    """Remove one lecture of the course and its chunks. False if the course has no such lecture."""
+    ensure_schema()
+    with Session(engine) as session, session.begin():
+        gone = session.execute(
+            delete(Lecture).where(
+                Lecture.user_id == user_id,
+                Lecture.entry_id == entry_id,
+                Lecture.course_id == course_id,
+            )
+        ).rowcount
+    return bool(gone)
+
+
 def course_exists(course_id: str, *, user_id: str) -> bool:
     if "\x00" in course_id:
         return False  # cannot exist, and the driver refuses to send it; answered as not found

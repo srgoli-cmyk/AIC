@@ -90,11 +90,15 @@ class Settings:
     # when OPENROUTER_STUDY_MODEL is empty is in study._call.
     openrouter_study_reasoning: str = os.getenv("OPENROUTER_STUDY_REASONING", "")
     openrouter_check_reasoning: str = os.getenv("OPENROUTER_CHECK_REASONING", "")
+    # Optional proxy for reading YouTube (http://user:pass@host:port). YouTube often refuses
+    # caption requests from cloud servers; a residential proxy gets around that. Empty: direct.
+    youtube_proxy_url: str = field(default=os.getenv("YOUTUBE_PROXY_URL", ""), repr=False)
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
     embedding_dim: int = int(os.getenv("EMBEDDING_DIM", "384"))
-    # The one browser extension allowed to call us cross-origin (CORS), by its Chrome id: 32
-    # letters a-p. The default is the stable id that the manifest key gives. CORS_ORIGIN_REGEX
-    # is gone: a regex could be widened to web pages, and the page is served same-origin.
+    # The browser extensions allowed to call us cross-origin (CORS), by Chrome id (32 letters
+    # a-p), comma separated: the team build and the Chrome Web Store build. The default is the
+    # stable id that the manifest key gives. CORS_ORIGIN_REGEX is gone: a regex could be widened
+    # to web pages, and the page is served same-origin.
     # Host names this backend answers to, comma separated (the port is ignored). Any other Host
     # header gets 400 before anything else runs, which stops DNS rebinding: a page on
     # evil.example whose name resolves to 127.0.0.1 would otherwise look "same origin" to the
@@ -131,16 +135,36 @@ def allowed_host_list(value: str) -> list[str]:
 EXTENSION_ID_RE = re.compile(r"[a-p]{32}")
 
 
-def extension_origin(extension_id: str) -> str | None:
-    """`chrome-extension://<id>` for a valid Chrome extension id, else None. A bad value is
-    logged (the setting's name only, never the value) and then no extension is allowed."""
-    cleaned = extension_id.strip()
-    if EXTENSION_ID_RE.fullmatch(cleaned):
-        return f"chrome-extension://{cleaned}"
-    logging.getLogger("aic").warning(
-        "EXTENSION_ID is not 32 letters a-p; no browser extension is allowed"
-    )
-    return None
+def extension_ids(value: str) -> list[str]:
+    """The EXTENSION_ID setting as a list of Chrome extension ids: split on commas, trimmed,
+    empty parts dropped, duplicates removed (first one wins). An entry that is not 32 letters a-p
+    is ignored; one warning names the setting only, never the value. Valid entries still count."""
+    ids: list[str] = []
+    invalid = False
+    for part in value.split(","):
+        entry = part.strip()
+        if not entry:
+            continue
+        if not EXTENSION_ID_RE.fullmatch(entry):
+            invalid = True
+        elif entry not in ids:
+            ids.append(entry)
+    if invalid:
+        logging.getLogger("aic").warning(
+            "EXTENSION_ID has an entry that is not 32 letters a-p; that entry is ignored"
+        )
+    return ids
+
+
+def extension_origins(value: str) -> list[str]:
+    """`chrome-extension://<id>` for each valid id in the EXTENSION_ID setting, in order."""
+    return [f"chrome-extension://{i}" for i in extension_ids(value)]
+
+
+# Parsed once at import, so a bad entry is warned about once. main.py, origin.py and auth.py read
+# these as config.EXTENSION_IDS at call time, so a test can replace them.
+EXTENSION_IDS: list[str] = extension_ids(settings.extension_id)
+EXTENSION_ORIGINS: list[str] = [f"chrome-extension://{i}" for i in EXTENSION_IDS]
 
 
 REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")

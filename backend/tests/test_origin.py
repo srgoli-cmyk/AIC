@@ -74,10 +74,10 @@ def test_cors_preflight_is_answered_for_our_extension_only():
 
 def test_extension_id_default_and_validation(caplog):
     assert config.Settings.extension_id == "gdgflcpoijokbdnckcojphfoinhkbbmd"
-    assert config.extension_origin(EXT_ID) == EXT
+    assert config.extension_origins(EXT_ID) == [EXT]
     with caplog.at_level(logging.WARNING, logger="aic"):
         for bad in ("", "short", "A" * 32, "q" * 32, "a" * 33, EXT):
-            assert config.extension_origin(bad) is None, bad
+            assert config.extension_origins(bad) == [], bad
     assert "EXTENSION_ID" in caplog.text
     assert "q" * 32 not in caplog.text  # the value is not logged
 
@@ -266,10 +266,10 @@ def test_a_refused_logout_keeps_the_session():
 
 @pytest.mark.integration
 @pytest.mark.no_auth_override
-@pytest.mark.parametrize("origin", [EXT, EVIL, None])
+@pytest.mark.parametrize("origin", [EXT, OWN, None])
 def test_the_extension_exchange_is_not_affected(origin):
     # No cookie and no Bearer token: the code and nonce protect it. A wrong pair is the usual 401,
-    # never this check's 403.
+    # never this check's 403, for no Origin, our own origin and the configured extension.
     headers = {"Origin": origin} if origin else {}
     r = TestClient(app).post(
         "/auth/extension/exchange",

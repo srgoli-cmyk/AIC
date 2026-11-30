@@ -16,30 +16,36 @@ CREATE TABLE IF NOT EXISTS users (
 -- Active web cookie sessions ("web") and Chrome extension bearer tokens ("extension").
 -- Only the SHA-256 hash of each 256-bit random token is stored so a DB dump cannot hijack logins.
 CREATE TABLE IF NOT EXISTS sessions (
-    id         TEXT PRIMARY KEY,                 -- opaque "ses_<random>" id
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash TEXT NOT NULL UNIQUE,
-    kind       TEXT NOT NULL CHECK (kind IN ('web', 'extension')),
-    expires_at TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL
+    id               TEXT PRIMARY KEY,                 -- opaque "ses_<random>" id
+    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash       TEXT NOT NULL UNIQUE,
+    kind             TEXT NOT NULL CHECK (kind IN ('web', 'extension')),
+    session_group_id TEXT,                             -- links paired web + extension sessions in one browser
+    expires_at       TIMESTAMPTZ NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL
 );
+
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS session_group_id TEXT;
 
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS sessions_group_idx ON sessions(session_group_id);
 
 -- Short-lived single-use codes handed to the Chrome extension login tab and exchanged once for a
 -- bearer token. Only the SHA-256 hash of the code is stored.
 CREATE TABLE IF NOT EXISTS auth_exchange_codes (
-    code_hash  TEXT PRIMARY KEY,
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL,
+    code_hash        TEXT PRIMARY KEY,
+    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at       TIMESTAMPTZ NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL,
     -- base64url(SHA-256(nonce)) the extension sent at login. Rows without it (made before this
     -- column existed) are never accepted.
-    nonce_hash TEXT
+    nonce_hash       TEXT,
+    session_group_id TEXT
 );
 
 ALTER TABLE auth_exchange_codes ADD COLUMN IF NOT EXISTS nonce_hash TEXT;
+ALTER TABLE auth_exchange_codes ADD COLUMN IF NOT EXISTS session_group_id TEXT;
 
 CREATE INDEX IF NOT EXISTS auth_exchange_codes_expires_idx ON auth_exchange_codes(expires_at);
 

@@ -24,9 +24,9 @@ Clients authenticate in one of two ways:
 Student data (courses, lectures, documents, chunks) is private per student.
 
 ### Origins and CORS
-- CORS allows exactly one cross-origin caller, the extension at `chrome-extension://<extension id>` (env `EXTENSION_ID`). Responses never carry `Access-Control-Allow-Credentials`. Allowed request headers are `Content-Type` and `Authorization`.
+- CORS allows only our extensions as cross-origin callers: `chrome-extension://<id>` for each id in env `EXTENSION_ID`, a comma-separated list (the team build's id and the Chrome Web Store id). Entries that are not 32 letters `a`-`p` are ignored, with a warning that names the setting but not the value. Responses never carry `Access-Control-Allow-Credentials`. Allowed request headers are `Content-Type` and `Authorization`.
 - Every `POST`, `PUT` and `DELETE` is checked before the body is read. It is accepted if it has no `Origin` header, if `Origin` equals the backend's own origin (request scheme and `Host`), or if it has a valid `Authorization: Bearer <token>`. Otherwise the response is `403 {"detail": "origin not allowed"}` and nothing runs.
-- `POST /auth/extension/exchange` is not checked: it takes no cookie or token, and the one-time code and nonce protect it.
+- `POST /auth/extension/exchange` takes no cookie or token, and the one-time code and nonce protect it. It is accepted with no `Origin`, the backend's own origin, or one of the `EXTENSION_ID` extension origins; any other `Origin` gets the same `403`.
 - Browser pages use the `aic_session` cookie and must be served by the backend (`/app/`).
 
 ### GET /auth/google/login
@@ -42,11 +42,33 @@ Handles Google's OAuth redirect (`code`, `state`). Exchanges `code` with Google'
 - On invalid `state` or Google error: redirects `302` to `/app/?auth_error=login_failed` (or `/auth/extension/done?error=login_failed` for `client=extension`).
 - On non-`@ucsd.edu` or unverified account: redirects `302` to `/app/?auth_error=ucsd_only` (or `/auth/extension/done?error=ucsd_only` for `client=extension`).
 - `auth_error` (web) and `error` (extension) take only these two values, `login_failed` and `ucsd_only`. Clients map exactly these, and show a generic sign-in failure for anything else.
-- On success (`client=web`): upserts the student, creates a web session, sets `aic_session`, and redirects `302` to `/app/`.
-- On success (`client=extension`): upserts the student, creates a single-use exchange code (valid for 60 seconds) bound to the challenge from the login request, and redirects `302` to `/auth/extension/done?code=<one-time-code>`. A signed state without a valid challenge redirects to `/auth/extension/done?error=login_failed`.
+- On success (`client=web`): upserts the student, creates a web session with a fresh `session_group_id`, sets `aic_session`, and redirects `302` to `/app/`.
+- On success (`client=extension`): upserts the student, creates a shared `session_group_id`, creates a single-use exchange code (valid for 60 seconds) bound to the challenge and `session_group_id`, **also** creates a web session in that same `session_group_id` and sets `aic_session`, and redirects `302` to `/auth/extension/done?code=<one-time-code>`. A signed state without a valid challenge redirects to `/auth/extension/done?error=login_failed`.
 
 ### GET /auth/extension/done
 Minimal landing page for the extension login tab (`?code=...` or `?error=...`). The Chrome extension watches this URL via `chrome.tabs.onUpdated`, exchanges `code` via `POST /auth/extension/exchange`, and closes the tab.
+
+### GET /auth/extension/ids
+Public. The extension ids this backend trusts, from `EXTENSION_ID`, in order (invalid entries left out). The `/app/` page uses them to find the installed extension.
+Response `200`:
+```json
+{"ids": ["gdgflcpoijokbdnckcojphfoinhkbbmd"]}
+```
+
+### POST /auth/extension/code
+Mints a short-lived single-use exchange code for an already signed-in web session (`aic_session` cookie), so `/app/` can hand off login to the Chrome extension in the same browser via `externally_connectable`. Same-origin only (`OriginCheckMiddleware`).
+Body:
+```json
+{"challenge": "<base64url-sha256-nonce>"}
+```
+`challenge` must match `^[A-Za-z0-9_-]{43}$`; unknown fields or malformed challenges are rejected with `422`.
+Response `200`:
+```json
+{"code": "<one-time-code>"}
+```
+`401 {"detail": "not authenticated"}` when not signed in with a valid `aic_session` web cookie.
+
+The page asks each trusted extension id for a challenge (`{"type": "WEB_AUTH_CHALLENGE", "userId": "<student id>"}`). An extension already signed in as that student answers `{"ok": true, "paired": true}` and nothing more happens; otherwise it answers `{"ok": true, "challenge": "..."}`, the page calls this endpoint, and sends `{"type": "WEB_AUTH_CODE", "code": "..."}`. The extension exchanges the code and then revokes the token it held before, if any. On sign-out the page sends `{"type": "WEB_AUTH_LOGOUT"}` to every trusted id. Only pages matching the manifest's `externally_connectable` (`https://<domain>/app/*` in production builds) can send these messages, and the extension also checks the sender's origin.
 
 ### POST /auth/extension/exchange
 Body:
@@ -78,7 +100,7 @@ Response `200`:
 `401 {"detail": "not authenticated"}` when missing, invalid, or expired.
 
 ### POST /auth/logout
-Revokes the current session (from `aic_session` cookie or `Authorization: Bearer <token>`) and clears the `aic_session` cookie.
+Revokes the current session and any paired sessions sharing its `session_group_id` (both web and extension in the same browser) and clears the `aic_session` cookie.
 Response `204`.
 
 ## POST /sync
@@ -175,6 +197,25 @@ data: {"answer": "To find critical points, ...", "sources": [...]}
   started: `{"status": 502, "detail": "answer service unavailable"}`, with the same message as `/ask`.
 - Lines starting with `:` are comments (keep-alives); a client ignores them.
 - Closing the connection stops the model call.
+
+## YouTube lectures
+A student can add a YouTube video, or every video of a playlist, to a synced course. Each video's captions become a lecture: `entry_id` `yt_<video id>`, `media_url` `https://www.youtube.com/watch?v=<video id>`, and source links open it at `&t=<seconds>`. `entry_id` in `/ask`, `/ask/stream` and `/study` accepts these ids as well as Kaltura ones.
+
+### POST /courses/{course_id}/youtube
+Body: `{"url": "<YouTube link>"}` (1 to 2000 characters). Only links on `youtube.com`, `www.youtube.com`, `m.youtube.com`, `music.youtube.com` and `youtu.be` are accepted; the backend reads only the video or playlist id from the link and builds the YouTube URLs itself. A link with `list=` is the playlist (YouTube's generated mixes, `list=RD...`, are not). A playlist is read up to its first 100 videos. Videos without captions are listed but not stored. Indexing runs after the response. It can take minutes for a long playlist.
+
+Response `200`:
+```json
+{"kind": "playlist", "found": 3, "added": 2, "blocked": 0,
+ "videos": [{"entry_id": "yt_abcdefghijk", "title": "Lecture 1", "has_captions": true, "blocked": false}]}
+```
+- `blocked` counts videos whose captions YouTube refused to send just now; adding the same link again later retries them.
+- `404`: the course is not synced. `422`: not a YouTube video or playlist link (the `detail` is safe to show), or the captions could not be stored.
+- `409`: this student already has a YouTube link being read. `503` with `Retry-After: 60`: too many links are being read right now.
+- `502`: YouTube could not be read (private or missing video or playlist). `503`: YouTube refused every caption request.
+
+### DELETE /courses/{course_id}/youtube/{video_id}
+Removes one YouTube lecture and its search chunks. Response `204`. `404`: the course has no such lecture. `422`: `video_id` is not 11 characters of `A-Z a-z 0-9 _ -`.
 
 ## Course documents (slides)
 PDF and PowerPoint files of a course. The extension downloads each one from Canvas and sends it here; the backend reads its text page by page, and `/ask` then searches the pages with the lectures.

@@ -1,6 +1,6 @@
 import { BACKEND_URL, WEB_PATH } from "./src/config.js";
 import { AUTO_KEY } from "./src/auto.js";
-import { authLogout } from "./src/auth.js";
+import { authLogout, verifySession } from "./src/auth.js";
 import { authErrorText } from "./src/authErrors.js";
 import { autoLine, courseLink, displayCode, formatState } from "./src/summary.js";
 
@@ -138,9 +138,17 @@ const STORAGE_KEYS = ["syncState", "lastSync", AUTO_KEY, "authToken", "authUser"
 send("STATUS")
   .then(() => send("SEEN"))
   .then(() => chrome.storage.local.get(STORAGE_KEYS))
-  .then((items) => {
+  .then(async (items) => {
     current = { ...current, ...items };
     render();
+    if (current.authToken && !(await verifySession({ chrome }))) {
+      current.authToken = undefined;
+      current.authUser = undefined;
+      current.lastSync = undefined;
+      current.syncState = undefined;
+      current[AUTO_KEY] = undefined;
+      render();
+    }
   });
 
 chrome.storage.onChanged.addListener((changes, area) => {
