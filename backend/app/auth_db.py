@@ -41,6 +41,7 @@ class UserSession(db.Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     token_hash: Mapped[str] = mapped_column(Text, unique=True)
     kind: Mapped[str] = mapped_column(Text)
+    session_group_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -52,6 +53,7 @@ class AuthExchangeCode(db.Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     nonce_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    session_group_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 @dataclass(frozen=True)
@@ -140,22 +142,42 @@ def get_user(user_id: str) -> UserRecord | None:
         return _to_record(user) if user else None
 
 
-def create_session(user_id: str, kind: SessionKind, ttl_days: int) -> tuple[str, datetime]:
+def new_session_group_id() -> str:
+    """Opaque random identifier linking paired web and extension sessions in one browser."""
+    return _new_id("grp")
+
+
+def create_session(
+    user_id: str,
+    kind: SessionKind,
+    ttl_days: int,
+    *,
+    session_group_id: str | None = None,
+) -> tuple[str, datetime]:
     """Mint a 256-bit random session token, store only its SHA-256 hash, and return
     (raw_token, expires_at). The caller sends raw_token once (cookie or bearer response)."""
     if kind not in VALID_SESSION_KINDS:
         raise ValueError(f"unsupported session kind: {kind!r}")
     if ttl_days <= 0:
         raise ValueError("ttl_days must be positive")
-    return _insert_session(user_id, kind, timedelta(days=ttl_days))
+    return _insert_session(
+        user_id, kind, timedelta(days=ttl_days), session_group_id=session_group_id
+    )
 
 
-def _insert_session(user_id: str, kind: SessionKind, ttl: timedelta) -> tuple[str, datetime]:
+def _insert_session(
+    user_id: str,
+    kind: SessionKind,
+    ttl: timedelta,
+    *,
+    session_group_id: str | None = None,
+) -> tuple[str, datetime]:
     """Insert a session that lives for `ttl` and return (raw_token, expires_at)."""
     db.ensure_schema()
     now = datetime.now(UTC)
     expires_at = now + ttl
     raw_token = secrets.token_urlsafe(32)
+    group_id = session_group_id or new_session_group_id()
     with Session(db.engine) as session, session.begin():
         session.execute(
             insert(UserSession).values(
@@ -163,11 +185,26 @@ def _insert_session(user_id: str, kind: SessionKind, ttl: timedelta) -> tuple[st
                 user_id=user_id,
                 token_hash=hash_token(raw_token),
                 kind=kind,
+                session_group_id=group_id,
                 expires_at=expires_at,
                 created_at=now,
             )
         )
     return raw_token, expires_at
+
+
+def get_session_group_id(raw_token: str) -> str | None:
+    """Return the session_group_id for an active session token, or None."""
+    if not raw_token or "\x00" in raw_token:
+        return None
+    db.ensure_schema()
+    now = datetime.now(UTC)
+    stmt = select(UserSession.session_group_id).where(
+        UserSession.token_hash == hash_token(raw_token),
+        UserSession.expires_at > now,
+    )
+    with Session(db.engine) as session:
+        return session.execute(stmt).scalar_one_or_none()
 
 
 def get_user_by_session_token(
@@ -195,15 +232,23 @@ def get_user_by_session_token(
 
 
 def revoke_session(raw_token: str) -> bool:
-    """Revoke a session by its raw token. Returns True if a matching session was removed."""
+    """Revoke a session by its raw token, along with any paired sessions in its
+    session_group_id. Returns True if a matching session was removed."""
     if not raw_token or "\x00" in raw_token:
         return False
     db.ensure_schema()
     with Session(db.engine) as session, session.begin():
-        removed = session.execute(
-            delete(UserSession).where(UserSession.token_hash == hash_token(raw_token))
-        ).rowcount
-    return bool(removed)
+        row = session.execute(
+            delete(UserSession)
+            .where(UserSession.token_hash == hash_token(raw_token))
+            .returning(UserSession.session_group_id)
+        ).one_or_none()
+        if row is None:
+            return False
+        group_id = row[0]
+        if group_id is not None:
+            session.execute(delete(UserSession).where(UserSession.session_group_id == group_id))
+    return True
 
 
 def nonce_challenge(nonce: str) -> str:
@@ -213,7 +258,13 @@ def nonce_challenge(nonce: str) -> str:
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
-def create_extension_code(user_id: str, challenge: str, ttl_seconds: int = 60) -> str:
+def create_extension_code(
+    user_id: str,
+    challenge: str,
+    ttl_seconds: int = 60,
+    *,
+    session_group_id: str | None = None,
+) -> str:
     """Create a short-lived single-use code for the Chrome extension login handoff, bound to the
     extension's nonce challenge. Only the SHA-256 hash of the code is stored; the raw code is
     returned once for the redirect URL."""
@@ -232,16 +283,20 @@ def create_extension_code(user_id: str, challenge: str, ttl_seconds: int = 60) -
                 expires_at=now + timedelta(seconds=ttl_seconds),
                 created_at=now,
                 nonce_hash=challenge,
+                session_group_id=session_group_id,
             )
         )
     return raw_code
 
 
-def consume_extension_code(raw_code: str, nonce: str) -> UserRecord | None:
-    """Atomically consume a single-use extension exchange code and return its student, or None if
-    the code is unknown, expired or used, or the nonce does not match the code's challenge.
-    DELETE ... RETURNING prevents replay under concurrency. The row is deleted on any attempt
-    that finds it, so a wrong nonce cannot be retried: the nonce lives as long as the code."""
+def consume_extension_code_with_group(
+    raw_code: str, nonce: str
+) -> tuple[UserRecord, str | None] | None:
+    """Atomically consume a single-use extension exchange code and return
+    `(student, session_group_id)`, or None if the code is unknown, expired or used, or the nonce
+    does not match the code's challenge. DELETE ... RETURNING prevents replay under concurrency.
+    The row is deleted on any attempt that finds it, so a wrong nonce cannot be retried: the nonce
+    lives as long as the code."""
     if not raw_code or "\x00" in raw_code:
         return None
     db.ensure_schema()
@@ -253,11 +308,15 @@ def consume_extension_code(raw_code: str, nonce: str) -> UserRecord | None:
                 AuthExchangeCode.code_hash == hash_token(raw_code),
                 AuthExchangeCode.expires_at > now,
             )
-            .returning(AuthExchangeCode.user_id, AuthExchangeCode.nonce_hash)
+            .returning(
+                AuthExchangeCode.user_id,
+                AuthExchangeCode.nonce_hash,
+                AuthExchangeCode.session_group_id,
+            )
         ).one_or_none()
         if row is None:
             return None
-        user_id, stored_challenge = row
+        user_id, stored_challenge, session_group_id = row
         # Old rows have no challenge and are never accepted.
         if not stored_challenge:
             return None
@@ -267,7 +326,13 @@ def consume_extension_code(raw_code: str, nonce: str) -> UserRecord | None:
         ):
             return None
         user = session.get(User, user_id)
-        return _to_record(user) if user else None
+        return (_to_record(user), session_group_id) if user else None
+
+
+def consume_extension_code(raw_code: str, nonce: str) -> UserRecord | None:
+    """Atomically consume a single-use extension exchange code and return its student, or None."""
+    result = consume_extension_code_with_group(raw_code, nonce)
+    return result[0] if result is not None else None
 
 
 class LocalSessionRefused(Exception):

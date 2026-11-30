@@ -21,8 +21,11 @@ Chrome extension  --(captions, slide files)-->  backend (FastAPI, port 8000)  <-
 | `backend/app/` | API. `main.py` routes, `db.py` database, `answer.py` questions, `study.py` Teach me / Flashcards / Practice, `slides.py` reads slide files, `slidematch.py` finds the slides for a lecture, `coursesite.py` finds a course's own website |
 | `backend/db/init.sql` | Database schema |
 | `web/` | Course page served at http://localhost:8000/app/ (plain JS, no build step) |
+| `web/site/` | Public homepage (`index.html`) and privacy policy (`privacy.html`) for Google OAuth verification |
 | `contracts/api.md` | The API contract between the extension, the page and the backend. Read it before changing an endpoint |
-| `scripts/` | `start.sh`, `check_all.sh`, `smoke.sh` |
+| `deploy/` | Production Caddy reverse proxy configuration (`Caddyfile`) |
+| `DEPLOY.md` | Server deployment guide (Docker Compose, Ubuntu, Caddy HTTPS) |
+| `scripts/` | `start.sh`, `check_all.sh`, `smoke.sh`, `backup.sh`, `build_extension_prod.py` |
 
 ## Set it up
 
@@ -106,6 +109,12 @@ One OAuth client serves the whole team. Whoever looks after it:
 | `make smoke` | End-to-end test of a running backend with one real OpenRouter call. It signs in through `make dev-session` as `smoke-test@ucsd.edu` and deletes that account afterwards |
 | `make dev-session EMAIL=...` | Prints a short-lived sign-in token for an @ucsd.edu account, for local testing with curl. It writes straight to the database, so it needs the database access that already means full control; it is never reachable over HTTP |
 | `make claim-local-data EMAIL=...` | Once, after your first sign-in: moves data synced before sign-in existed to your account |
+| `make extension-prod DOMAIN=...` | Builds production Chrome Web Store zip (`dist/extension-prod.zip`) pointed at `https://$(DOMAIN)` |
+| `make extension-team DOMAIN=...` | Builds production zip (`dist/extension-team.zip`) preserving the dev key/id for teammates to load unpacked |
+
+## Production deployment
+
+To deploy the full stack to an Ubuntu server with automated HTTPS (Caddy) and PostgreSQL, see [DEPLOY.md](DEPLOY.md) and `.env.production.example`.
 
 Rules:
 - Changes to `contracts/api.md`, `extension/manifest.json` or extension permissions need the

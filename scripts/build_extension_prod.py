@@ -37,6 +37,8 @@ def prod_manifest(dev: dict, domain: str, keep_key: bool = False) -> dict:
     m["description"] = "Syncs your UCSD lecture captions and slides from Canvas to AI Lecture Search."
     hosts = [h for h in dev["host_permissions"] if not h.startswith("http://localhost")]
     m["host_permissions"] = [*hosts, f"https://{domain}/*"]
+    if "externally_connectable" in dev:
+        m["externally_connectable"] = {"matches": [f"https://{domain}/app/*"]}
     m["icons"] = {str(n): f"icons/icon{n}.png" for n in (16, 48, 128)}
     m["action"] = {**dev.get("action", {}), "default_title": NAME, "default_icon": m["icons"]}
     return m

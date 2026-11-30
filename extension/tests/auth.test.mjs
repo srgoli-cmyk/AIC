@@ -4,11 +4,15 @@ import { createHash } from "node:crypto";
 import {
   authLoginUrl,
   handleAuthRedirect,
+  handleExternalMessage,
+  isAllowedWebOrigin,
+  verifySession,
   authLogout,
   startLogin,
   makeNonce,
   challengeFor,
   PENDING_KEY,
+  WEB_PENDING_KEY,
 } from "../src/auth.js";
 import { getLectures, postSync } from "../src/backend.js";
 import { syncSlides } from "../src/slides.js";
@@ -419,4 +423,239 @@ test("slides sync carries Bearer authorization header", async () => {
   const getDoc = calls.find((c) => c.url.includes("/documents"));
   assert.ok(getDoc);
   assert.equal(getDoc.init?.headers?.Authorization, "Bearer test_tok");
+});
+
+test("isAllowedWebOrigin accepts backend origin and localhost/127.0.0.1 on same port only", () => {
+  assert.equal(isAllowedWebOrigin("http://localhost:8000", BASE), true);
+  assert.equal(isAllowedWebOrigin("http://127.0.0.1:8000", BASE), true);
+  assert.equal(isAllowedWebOrigin("http://localhost:3000", BASE), false);
+  assert.equal(isAllowedWebOrigin("https://evil.example", BASE), false);
+  assert.equal(isAllowedWebOrigin("", BASE), false);
+});
+
+test("handleExternalMessage rejects foreign origins and unknown message types", async () => {
+  const h = makeChromeStorage();
+  assert.deepEqual(
+    await handleExternalMessage({
+      msg: { type: "WEB_AUTH_CHALLENGE" },
+      sender: { origin: "https://evil.example" },
+      chrome: h.chrome,
+      backendUrl: BASE,
+    }),
+    { ok: false }
+  );
+  assert.deepEqual(
+    await handleExternalMessage({
+      msg: { type: "SYNC_ALL" },
+      sender: { origin: BASE },
+      chrome: h.chrome,
+      backendUrl: BASE,
+    }),
+    { ok: false }
+  );
+});
+
+test("WEB_AUTH_CHALLENGE and WEB_AUTH_CODE hand off login without exposing tokens", async () => {
+  const h = makeChromeStorage();
+  const chalRes = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_CHALLENGE" },
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    backendUrl: BASE,
+    now: () => T0,
+  });
+  assert.equal(chalRes.ok, true);
+  assert.match(chalRes.challenge, /^[A-Za-z0-9_-]{43}$/);
+  const pending = h.session[WEB_PENDING_KEY];
+  assert.equal(await challengeFor(pending.nonce), chalRes.challenge);
+
+  const { requests, fetchFn } = counter();
+  const codeRes = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_CODE", code: "web_one_time_code" },
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    fetchFn,
+    backendUrl: BASE,
+    now: () => T0 + 1000,
+  });
+  assert.deepEqual(codeRes, { ok: true });
+  assert.equal(h.session[WEB_PENDING_KEY], undefined);
+  assert.equal(h.store.authToken, "ext_tok");
+  assert.deepEqual(JSON.parse(requests[0].init.body), {
+    code: "web_one_time_code",
+    nonce: pending.nonce,
+  });
+});
+
+const ext = (h, msg, fetchFn) =>
+  handleExternalMessage({
+    msg,
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    fetchFn,
+    backendUrl: BASE,
+    now: () => T0 + 1000,
+  });
+
+function signedIn(h) {
+  h.store.authToken = "old_tok";
+  h.store.authUser = { id: "usr_1" };
+}
+
+test("WEB_AUTH_CHALLENGE for the already paired user and a valid token replies paired, with no pending state", async () => {
+  const h = makeChromeStorage();
+  signedIn(h);
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(url);
+    return res({ id: "usr_1" }, { status: 200 });
+  };
+  const out = await ext(h, { type: "WEB_AUTH_CHALLENGE", userId: "usr_1" }, fetchFn);
+  assert.deepEqual(out, { ok: true, paired: true });
+  assert.equal(h.session[WEB_PENDING_KEY], undefined);
+  assert.deepEqual(urls, [`${BASE}/auth/me`]);
+  assert.equal(h.store.authToken, "old_tok");
+});
+
+test("WEB_AUTH_CHALLENGE for a different user gives a challenge", async () => {
+  const h = makeChromeStorage();
+  signedIn(h);
+  const { requests, fetchFn } = counter();
+  const out = await ext(h, { type: "WEB_AUTH_CHALLENGE", userId: "usr_2" }, fetchFn);
+  assert.equal(out.ok, true);
+  assert.match(out.challenge, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(out.paired, undefined);
+  assert.ok(h.session[WEB_PENDING_KEY]);
+  assert.equal(requests.length, 0);
+});
+
+test("WEB_AUTH_CHALLENGE for the same user but a 401 token gives a challenge", async () => {
+  const h = makeChromeStorage();
+  signedIn(h);
+  const fetchFn = async () => res({ detail: "no" }, { status: 401 });
+  const out = await ext(h, { type: "WEB_AUTH_CHALLENGE", userId: "usr_1" }, fetchFn);
+  assert.equal(out.ok, true);
+  assert.ok(out.challenge);
+  assert.ok(h.session[WEB_PENDING_KEY]);
+  assert.equal(h.store.authToken, undefined);
+});
+
+test("WEB_AUTH_CHALLENGE ignores a malformed userId", async () => {
+  for (const userId of [42, "", "x".repeat(101), { id: "usr_1" }]) {
+    const h = makeChromeStorage();
+    signedIn(h);
+    const { requests, fetchFn } = counter();
+    const out = await ext(h, { type: "WEB_AUTH_CHALLENGE", userId }, fetchFn);
+    assert.ok(out.challenge);
+    assert.equal(requests.length, 0);
+  }
+});
+
+test("a foreign origin never gets the paired answer", async () => {
+  const h = makeChromeStorage();
+  signedIn(h);
+  const out = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_CHALLENGE", userId: "usr_1" },
+    sender: { origin: "https://evil.example" },
+    chrome: h.chrome,
+    fetchFn: async () => res({}, { status: 200 }),
+    backendUrl: BASE,
+  });
+  assert.deepEqual(out, { ok: false });
+});
+
+async function exchangeWith(h, fetchFn) {
+  await ext(h, { type: "WEB_AUTH_CHALLENGE" }, fetchFn);
+  return ext(h, { type: "WEB_AUTH_CODE", code: "web_one_time_code" }, fetchFn);
+}
+
+test("the old token is revoked with its own bearer after the new one is stored", async () => {
+  const h = makeChromeStorage();
+  signedIn(h);
+  const calls = [];
+  const fetchFn = async (url, init) => {
+    calls.push({ url, init, tokenAtCall: h.store.authToken });
+    return res({ token: "ext_tok", user: { id: "usr_1" } });
+  };
+  assert.deepEqual(await exchangeWith(h, fetchFn), { ok: true });
+  assert.equal(h.store.authToken, "ext_tok");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, `${BASE}/auth/extension/exchange`);
+  assert.equal(calls[1].url, `${BASE}/auth/logout`);
+  assert.equal(calls[1].init.method, "POST");
+  assert.equal(calls[1].init.headers.Authorization, "Bearer old_tok");
+  assert.equal(calls[1].tokenAtCall, "ext_tok");
+});
+
+test("no revoke when there was no old token", async () => {
+  const h = makeChromeStorage();
+  const { requests, fetchFn } = counter();
+  assert.deepEqual(await exchangeWith(h, fetchFn), { ok: true });
+  assert.deepEqual(requests.map((r) => r.url), [`${BASE}/auth/extension/exchange`]);
+});
+
+test("no revoke when the exchange fails, and the old token stays", async () => {
+  const h = makeChromeStorage();
+  signedIn(h);
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(url);
+    return res({ detail: "bad" }, { status: 400 });
+  };
+  assert.deepEqual(await exchangeWith(h, fetchFn), { ok: false });
+  assert.deepEqual(urls, [`${BASE}/auth/extension/exchange`]);
+  assert.equal(h.store.authToken, "old_tok");
+});
+
+test("a failing revoke is ignored", async () => {
+  const h = makeChromeStorage();
+  signedIn(h);
+  const fetchFn = async (url) => {
+    if (url.endsWith("/auth/logout")) throw new Error("offline");
+    return res({ token: "ext_tok", user: { id: "usr_1" } });
+  };
+  assert.deepEqual(await exchangeWith(h, fetchFn), { ok: true });
+  assert.equal(h.store.authToken, "ext_tok");
+});
+
+test("WEB_AUTH_LOGOUT and verifySession only clear local storage when /auth/me returns 401", async () => {
+  const h = makeChromeStorage();
+  h.store.authToken = "ext_tok";
+  h.store.authUser = { id: "u", email: "a@ucsd.edu" };
+
+  // Spoofed logout while backend still says 200 does not clear storage.
+  const spoofed = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_LOGOUT" },
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    fetchFn: async () => res({ id: "u" }, { status: 200 }),
+    backendUrl: BASE,
+  });
+  assert.deepEqual(spoofed, { ok: false, cleared: false });
+  assert.equal(h.store.authToken, "ext_tok");
+
+  // Genuine logout (401 from /auth/me) clears storage.
+  const genuine = await handleExternalMessage({
+    msg: { type: "WEB_AUTH_LOGOUT" },
+    sender: { origin: BASE },
+    chrome: h.chrome,
+    fetchFn: async () => res({ detail: "not authenticated" }, { status: 401 }),
+    backendUrl: BASE,
+  });
+  assert.deepEqual(genuine, { ok: true, cleared: true });
+  assert.equal(h.store.authToken, undefined);
+
+  // verifySession keeps token on network error, clears on 401.
+  h.store.authToken = "ext_tok";
+  assert.equal(
+    await verifySession({
+      chrome: h.chrome,
+      fetchFn: async () => {
+        throw new Error("offline");
+      },
+      backendUrl: BASE,
+    }),
+    true
+  );
+  assert.equal(h.store.authToken, "ext_tok");
 });

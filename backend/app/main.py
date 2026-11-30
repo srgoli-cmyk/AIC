@@ -33,7 +33,7 @@ from . import (
     study,
     youtube,
 )
-from .config import allowed_host_list, extension_origin, settings
+from .config import EXTENSION_ORIGINS, allowed_host_list, settings
 from .origin import OriginCheckMiddleware
 from .schemas import (
     AskRequest,
@@ -109,13 +109,12 @@ app = FastAPI(title="AI Lecture Search", version="0.0.1", lifespan=lifespan)
 # (see origin.py) before routing, body parsing or any work.
 app.add_middleware(OriginCheckMiddleware)
 
-# CORS: only our extension may read responses cross-origin. No credentials: the page is served
-# same-origin at /app/ (cookie), and the extension sends a Bearer token. If EXTENSION_ID is
-# invalid, no origin is allowed at all.
-_extension_origin = extension_origin(settings.extension_id)
+# CORS: only our extensions may read responses cross-origin. No credentials: the page is served
+# same-origin at /app/ (cookie), and the extension sends a Bearer token. If EXTENSION_ID has no
+# valid id, no origin is allowed at all.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[_extension_origin] if _extension_origin else [],
+    allow_origins=list(EXTENSION_ORIGINS),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],

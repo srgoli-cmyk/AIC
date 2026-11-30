@@ -16,6 +16,9 @@ A request is allowed when
      without a CORS preflight, and only our extension passes the preflight (see main.py).
 Otherwise: 403 {"detail": "origin not allowed"}.
 
+`/auth/extension/exchange` has no cookie or Bearer token, so rule 3 does not apply there. It
+allows no Origin, its own origin, or a configured extension origin; any other Origin is refused.
+
 Order with `require_user`: this runs first, so a foreign page gets 403 whether or not it is signed
 in (no hint about the session), and nothing downstream runs. Rule 3 looks only at the Bearer
 header, never the cookie, and `extract_session_token` also prefers Bearer over the cookie and
@@ -31,12 +34,13 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import auth, auth_db, db
+from . import auth, auth_db, config, db
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-# No cookie and no Bearer token here: the one-time code and the nonce are the protection, and the
-# extension's own Origin must not be refused. Exact path, nothing else is exempt.
+# No cookie and no Bearer token here: the one-time code and the nonce are the protection. This
+# path skips the Bearer rule but not the Origin rule: no Origin, our own origin or a configured
+# extension origin pass (see exempt_origin_allowed). Exact path, nothing else is exempt.
 EXEMPT_PATHS = frozenset({"/auth/extension/exchange"})
 
 REFUSED = {"detail": "origin not allowed"}
@@ -48,6 +52,15 @@ def own_origin(request: Request) -> str | None:
     if not host:
         return None
     return f"{request.url.scheme}://{host}".lower()
+
+
+def exempt_origin_allowed(request: Request) -> bool:
+    """The Origin rule for EXEMPT_PATHS: no Origin, our own origin, or a configured extension."""
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    origin = origin.lower()
+    return origin == own_origin(request) or origin in config.EXTENSION_ORIGINS
 
 
 async def _has_valid_bearer(request: Request) -> bool:
@@ -72,16 +85,15 @@ class OriginCheckMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] != "http"
-            or scope["method"] in SAFE_METHODS
-            or scope["path"] in EXEMPT_PATHS
-        ):
+        if scope["type"] != "http" or scope["method"] in SAFE_METHODS:
             await self.app(scope, receive, send)
             return
         # Request(scope) reads only headers here; the body stays unread.
         try:
-            allowed = await origin_allowed(Request(scope))
+            if scope["path"] in EXEMPT_PATHS:
+                allowed = exempt_origin_allowed(Request(scope))
+            else:
+                allowed = await origin_allowed(Request(scope))
         except (OperationalError, InterfaceError, db.SchemaBusy):
             allowed = None  # the Bearer lookup could not reach the database
         if allowed is None:
