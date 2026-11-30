@@ -524,8 +524,22 @@ def add_youtube(
         link = youtube.parse_link(body.url)
     except youtube.BadLink as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    # Slots are taken only now, so a bad link or unknown course never holds one. A refused slot
+    # answers at once; the add is never queued.
     try:
-        fetched = youtube.fetch(link)
+        with youtube.add_slot(current_user.id):
+            fetched = youtube.fetch(link)
+    except youtube.UserBusy:
+        raise HTTPException(
+            status_code=409,
+            detail="A YouTube link is already being read for you. Wait for it to finish.",
+        ) from None
+    except youtube.ServerBusy:
+        raise HTTPException(
+            status_code=503,
+            detail="Busy reading other YouTube links. Try again in a minute.",
+            headers={"Retry-After": "60"},
+        ) from None
     except youtube.YouTubeUnavailable:
         raise HTTPException(
             status_code=502, detail="YouTube could not be read; is the video or playlist public?"

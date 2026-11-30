@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,6 +30,42 @@ ENTRY_PREFIX = "yt_"
 ENTRY_ID_PATTERN = r"yt_[A-Za-z0-9_-]{11}"
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 LANGUAGES = ["en", "en-US", "en-GB"]
+
+
+# Adds in progress. One uvicorn worker, so process-wide locks are enough. Each add holds a thread
+# for minutes, so the number running at once is capped: one per student, two overall.
+MAX_ADDS_TOTAL = 2
+_total_slots = threading.BoundedSemaphore(MAX_ADDS_TOTAL)
+_users_adding: set[str] = set()
+_users_lock = threading.Lock()  # guards _users_adding only; never held while reading YouTube
+
+
+class UserBusy(Exception):
+    """This student already has an add in progress."""
+
+
+class ServerBusy(Exception):
+    """Every overall add slot is taken."""
+
+
+@contextmanager
+def add_slot(user_id: str):
+    """Take this student's slot and one of the overall slots, without waiting; give both back on
+    exit, however the add ends. Raises UserBusy or ServerBusy at once if it cannot."""
+    with _users_lock:
+        if user_id in _users_adding:
+            raise UserBusy
+        _users_adding.add(user_id)
+    try:
+        if not _total_slots.acquire(blocking=False):
+            raise ServerBusy
+        try:
+            yield
+        finally:
+            _total_slots.release()
+    finally:
+        with _users_lock:
+            _users_adding.discard(user_id)
 
 
 class BadLink(ValueError):
@@ -119,6 +156,7 @@ def _ydl_options() -> dict:
         "extract_flat": "in_playlist",
         "playlistend": MAX_VIDEOS,
         "socket_timeout": 20,
+        "cachedir": False,  # the container's home is read-only; yt-dlp must not write a cache
         "logger": _QuietLogger(),
     }
     if settings.youtube_proxy_url:
@@ -245,7 +283,21 @@ def captions(video_id: str, api=None) -> str | None:
 def fetch(link: Link) -> list[Fetched]:
     """Every video of the link with its captions, in playlist order. After the first refusal the
     remaining videos are not asked for (more requests only extend the block); they come back
-    with blocked=True, and adding the link again later reads them."""
+    with blocked=True, and adding the link again later reads them.
+
+    Nothing but YouTubeUnavailable leaves here: an unexpected error from a library (whose message
+    can hold a URL or the proxy address) is reduced to its type name, so no traceback with that
+    text reaches the server log or a response."""
+    try:
+        return _fetch(link)
+    except YouTubeUnavailable:
+        raise
+    except Exception as exc:
+        log.warning("youtube %s %s failed: %s", link.kind, link.id, type(exc).__name__)
+        raise YouTubeUnavailable from None
+
+
+def _fetch(link: Link) -> list[Fetched]:
     videos = list_videos(link)
     api = _transcript_api()
     refused = threading.Event()
