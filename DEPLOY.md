@@ -131,7 +131,7 @@ Fill in every `CHANGE_ME`:
 ```bash
 docker compose -f docker-compose.prod.yml up -d --build
 ```
-The first build downloads torch and the embedding model and takes a while on one vCPU. Watch it start:
+The first build installs the Python packages and takes a few minutes on one vCPU. Watch it start:
 ```bash
 docker compose -f docker-compose.prod.yml ps
 docker compose -f docker-compose.prod.yml logs -f backend caddy

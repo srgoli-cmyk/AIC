@@ -43,7 +43,7 @@ client ID and secret (ask the maintainer; they are shared privately and never go
    openssl rand -base64 48   # paste the output into SESSION_SECRET
    ```
    Set `OPENROUTER_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET`.
-3. Start Docker Desktop, then install (about 1.7 GB, mostly torch and the embedding model):
+3. Start Docker Desktop, then install (the Python packages; search vectors come from OpenRouter, so no model is downloaded):
    ```bash
    make setup
    ```
