@@ -22,3 +22,7 @@ python-pptx>=1.0
 # course websites: reading pages, and certificates checked against the system store
 beautifulsoup4>=4.12
 truststore>=0.10
+
+# YouTube lectures: listing playlists and reading captions
+yt-dlp>=2026.11
+youtube-transcript-api>=1.2

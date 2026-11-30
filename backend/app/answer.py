@@ -468,7 +468,7 @@ def _snippet(text: str) -> str:
 
 def source_url(media_url: str, start_sec: float) -> str:
     """The lecture page, opened 3 s before the passage starts (never before 0): `?st=<s>` on
-    canvaskaf, `#<s>` on podcast.ucsd.edu.
+    canvaskaf, `#<s>` on podcast.ucsd.edu, `&t=<s>` on YouTube.
 
     Rows stored before media_url was validated may already have a query (or a fragment): other
     parameters are kept, an existing `st` is replaced, and the rest of the URL is unchanged."""
@@ -477,8 +477,10 @@ def source_url(media_url: str, start_sec: float) -> str:
     # The podcast player reads the start time, in seconds, from the fragment.
     if parts.hostname == "podcast.ucsd.edu":
         return urlunsplit(parts._replace(fragment=str(start)))
-    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "st"]
-    query.append(("st", str(start)))
+    # YouTube reads the start time from `t`.
+    key = "t" if parts.hostname == "www.youtube.com" else "st"
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != key]
+    query.append((key, str(start)))
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 

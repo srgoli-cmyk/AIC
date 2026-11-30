@@ -70,6 +70,8 @@ services:
       ALLOWED_HOSTS: ${DOMAIN}
       COOKIE_SECURE: "true"
       EXTENSION_ID: ${EXTENSION_ID:?set EXTENSION_ID in .env (our extension ids, comma-separated)}
+      # Optional proxy for reading YouTube captions (http://user:pass@host:port); empty: direct.
+      YOUTUBE_PROXY_URL: ${YOUTUBE_PROXY_URL:-}
     # The app writes no files; libraries may use /tmp.
     read_only: true
     tmpfs:

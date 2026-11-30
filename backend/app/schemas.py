@@ -18,6 +18,8 @@ MEDIA_URL_PATTERN = (
     r"|podcast\.ucsd\.edu/watch/[a-z]{2}[0-9]{2}/[a-z0-9]{2,12}_[0-9]{3}-[0-9]{3}-[a-z]{2}/[0-9]{1,3})$"
 )
 MEDIA_URL_RE = re.compile(MEDIA_URL_PATTERN)
+# A stored lecture: a Kaltura entry from Canvas, or a YouTube video added by the student.
+LECTURE_ID_PATTERN = r"^(?:[0-9]_[a-z0-9]{8}|yt_[A-Za-z0-9_-]{11})$"
 
 
 class _Strict(BaseModel):
@@ -129,7 +131,7 @@ class AskRequest(_Strict):
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=12, ge=1, le=20)
     # Optional: search one lecture of the course instead of all of them.
-    entry_id: str | None = Field(default=None, pattern=r"^[0-9]_[a-z0-9]{8}$")
+    entry_id: str | None = Field(default=None, pattern=LECTURE_ID_PATTERN)
 
 
 class Source(BaseModel):
@@ -200,7 +202,7 @@ class DocumentStored(BaseModel):
 
 
 class StudyRequest(_Strict):
-    entry_id: str = Field(pattern=r"^[0-9]_[a-z0-9]{8}$")
+    entry_id: str = Field(pattern=LECTURE_ID_PATTERN)
     kind: Literal["teach", "flashcards", "quiz"]
 
 
@@ -280,3 +282,22 @@ class ExtensionExchangeResponse(BaseModel):
 
 def course_id_for(canvas_course_id: int) -> str:
     return f"canvas-{canvas_course_id}"
+
+
+class YouTubeAdd(_Strict):
+    url: str = Field(min_length=1, max_length=2000)
+
+
+class YouTubeVideo(BaseModel):
+    entry_id: str
+    title: str
+    has_captions: bool  # stored with captions
+    blocked: bool  # YouTube refused to send its captions just now; adding the link again retries
+
+
+class YouTubeAdded(BaseModel):
+    kind: Literal["video", "playlist"]
+    found: int  # videos behind the link (a playlist is cut at 100)
+    added: int  # stored with captions (new or updated)
+    blocked: int  # videos whose captions YouTube refused to send just now
+    videos: list[YouTubeVideo]

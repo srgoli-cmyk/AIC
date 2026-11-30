@@ -31,6 +31,7 @@ from . import (
     logredact,
     slides,
     study,
+    youtube,
 )
 from .config import EXTENSION_ORIGINS, allowed_host_list, settings
 from .origin import OriginCheckMiddleware
@@ -52,6 +53,9 @@ from .schemas import (
     StudyRequest,
     SyncPayload,
     SyncResponse,
+    YouTubeAdd,
+    YouTubeAdded,
+    YouTubeVideo,
 )
 
 log = logging.getLogger("aic")
@@ -500,6 +504,97 @@ def forget_course_site(
     """Not this site: forget it and remove what was read from it."""
     _facts_or_404(course_id, current_user.id)
     db.delete_site(course_id, user_id=current_user.id)
+    return Response(status_code=204)
+
+
+@app.post("/courses/{course_id}/youtube", response_model=YouTubeAdded)
+def add_youtube(
+    course_id: str,
+    body: YouTubeAdd,
+    background: BackgroundTasks,
+    current_user: CurrentUser,
+) -> YouTubeAdded:
+    """Add a YouTube video, or every video of a playlist, to the course as lectures. Videos
+    without captions are listed but not stored (there is nothing to search). Up to a few minutes
+    for a long playlist; indexing runs after the response."""
+    if not db.course_exists(course_id, user_id=current_user.id):
+        raise HTTPException(status_code=404, detail="course not synced")
+    try:
+        link = youtube.parse_link(body.url)
+    except youtube.BadLink as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    # Slots are taken only now, so a bad link or unknown course never holds one. A refused slot
+    # answers at once; the add is never queued.
+    try:
+        with youtube.add_slot(current_user.id):
+            fetched = youtube.fetch(link)
+    except youtube.UserBusy:
+        raise HTTPException(
+            status_code=409,
+            detail="A YouTube link is already being read for you. Wait for it to finish.",
+        ) from None
+    except youtube.ServerBusy:
+        raise HTTPException(
+            status_code=503,
+            detail="Busy reading other YouTube links. Try again in a minute.",
+            headers={"Retry-After": "60"},
+        ) from None
+    except youtube.YouTubeUnavailable:
+        raise HTTPException(
+            status_code=502, detail="YouTube could not be read; is the video or playlist public?"
+        ) from None
+    rows = [
+        {
+            "entry_id": youtube.entry_id(f.video.id),
+            "title": f.video.title,
+            "duration_sec": f.video.duration_sec,
+            "media_url": youtube.watch_url(f.video.id),
+            "captions_srt": f.captions_srt,
+        }
+        for f in fetched
+        if f.captions_srt
+    ]
+    blocked = sum(f.blocked for f in fetched)
+    if blocked and not rows:
+        raise HTTPException(
+            status_code=503,
+            detail="YouTube is refusing to send captions right now. Try again in a while.",
+        )
+    try:
+        stored = set(db.save_lectures(course_id, rows, user_id=current_user.id))
+    except db.ValueRejected:
+        raise HTTPException(status_code=422, detail="captions could not be stored") from None
+    if stored:
+        background.add_task(ingest.ingest_course, course_id, user_id=current_user.id)
+    return YouTubeAdded(
+        kind=link.kind,
+        found=len(fetched),
+        added=len(stored),
+        blocked=blocked,
+        videos=[
+            YouTubeVideo(
+                entry_id=youtube.entry_id(f.video.id),
+                title=f.video.title,
+                has_captions=youtube.entry_id(f.video.id) in stored,
+                blocked=f.blocked,
+            )
+            for f in fetched
+        ],
+    )
+
+
+@app.delete("/courses/{course_id}/youtube/{video_id}", status_code=204)
+def delete_youtube(
+    course_id: str,
+    video_id: str,
+    current_user: CurrentUser,
+) -> Response:
+    """Remove a YouTube lecture from the course, with its search chunks."""
+    if not youtube.VIDEO_ID_RE.fullmatch(video_id):
+        raise HTTPException(status_code=422, detail="invalid video id")
+    if not db.delete_lecture(course_id, youtube.entry_id(video_id), user_id=current_user.id):
+        raise HTTPException(status_code=404, detail="lecture not found")
+    db.refresh_indexed(course_id, user_id=current_user.id)
     return Response(status_code=204)
 
 

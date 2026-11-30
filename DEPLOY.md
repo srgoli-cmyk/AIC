@@ -123,6 +123,9 @@ Fill in every `CHANGE_ME`:
 - `ACME_EMAIL`, `OPENROUTER_API_KEY`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 - `EXTENSION_ID`: our extension ids, comma-separated. It starts as the team build's id
   `gdgflcpoijokbdnckcojphfoinhkbbmd`; add the Chrome Web Store id once it exists (section 9).
+- Optional `YOUTUBE_PROXY_URL` (`http://user:pass@host:port`). YouTube often refuses caption
+  requests from cloud servers. If adding a YouTube link answers 502 for a public video, set a
+  residential proxy here and restart.
 
 ## 6. Start
 ```bash
