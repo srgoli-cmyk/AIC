@@ -789,6 +789,163 @@ class ChunkHit:
 # --- documents (slides) ---
 
 
+# --- OCR cache and daily budget (tables ocr_pages and ocr_usage, see init.sql) ---
+
+
+def ocr_cached(content_hash: str, pages: list[int], *, user_id: str) -> dict[int, str]:
+    """The OCR text this student already has for these 0-based pages of this file hash."""
+    if not pages:
+        return {}
+    ensure_schema()
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT page, text FROM ocr_pages "
+                "WHERE user_id = :u AND content_hash = :h AND page = ANY(:p)"
+            ),
+            {"u": user_id, "h": content_hash, "p": pages},
+        ).all()
+    return {page: body for page, body in rows}
+
+
+def ocr_cache_put(content_hash: str, rows: list[tuple[int, str, str]], *, user_id: str) -> None:
+    """Remember (page, text, model) rows. A page that is already cached is left as it is."""
+    if not rows:
+        return
+    ensure_schema()
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO ocr_pages (user_id, content_hash, page, text, model) "
+                "VALUES (:u, :h, :page, :text, :model) ON CONFLICT DO NOTHING"
+            ),
+            [
+                {"u": user_id, "h": content_hash, "page": p, "text": t, "model": m}
+                for p, t, m in rows
+            ],
+        )
+
+
+def ocr_reserve(
+    course_id: str,
+    wanted: int,
+    *,
+    user_id: str,
+    course_limit: int,
+    student_limit: int,
+    day: date | None = None,
+) -> tuple[int, str | None]:
+    """Reserve up to `wanted` OCR pages for today (UTC) and return (granted, limit), where limit
+    is "course" or "student" when that daily limit cut the grant below `wanted`, else None.
+
+    Atomic: the student's `users` row is locked (FOR NO KEY UPDATE) for the transaction, so two
+    uploads of the same student, in the same or different courses, take turns and cannot both
+    see the same remaining budget. Pages are counted as used when reserved, whether or not the
+    calls later succeed (a failed call was still paid for)."""
+    if wanted <= 0:
+        return 0, None
+    ensure_schema()
+    day = day or datetime.now(UTC).date()
+    with engine.begin() as conn:
+        conn.execute(
+            text("SELECT 1 FROM users WHERE id = :u FOR NO KEY UPDATE"), {"u": user_id}
+        ).all()
+        conn.execute(
+            text(
+                "INSERT INTO ocr_usage (user_id, course_id, day) VALUES (:u, :c, :d) "
+                "ON CONFLICT DO NOTHING"
+            ),
+            {"u": user_id, "c": course_id, "d": day},
+        )
+        course_used, student_used = conn.execute(
+            text(
+                "SELECT COALESCE(sum(pages) FILTER (WHERE course_id = :c), 0), "
+                "COALESCE(sum(pages), 0) FROM ocr_usage WHERE user_id = :u AND day = :d"
+            ),
+            {"u": user_id, "c": course_id, "d": day},
+        ).one()
+        course_left = max(0, course_limit - int(course_used))
+        student_left = max(0, student_limit - int(student_used))
+        granted = min(wanted, course_left, student_left)
+        if granted:
+            conn.execute(
+                text(
+                    "UPDATE ocr_usage SET pages = pages + :n "
+                    "WHERE user_id = :u AND course_id = :c AND day = :d"
+                ),
+                {"n": granted, "u": user_id, "c": course_id, "d": day},
+            )
+    if granted == wanted:
+        return granted, None
+    return granted, "student" if student_left <= course_left else "course"
+
+
+def ocr_release(course_id: str, pages: int, *, user_id: str, day: date | None = None) -> None:
+    """Give back reserved pages that were never sent (the pages could not be rendered)."""
+    if pages <= 0:
+        return
+    ensure_schema()
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE ocr_usage SET pages = GREATEST(0, pages - :n) "
+                "WHERE user_id = :u AND course_id = :c AND day = :d"
+            ),
+            {"n": pages, "u": user_id, "c": course_id, "d": day or datetime.now(UTC).date()},
+        )
+
+
+def ocr_record_usage(
+    course_id: str,
+    *,
+    user_id: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    reasoning_tokens: int,
+    cost_usd: float,
+    day: date | None = None,
+) -> None:
+    """Add what the OCR calls used to today's row (created by ocr_reserve)."""
+    ensure_schema()
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO ocr_usage (user_id, course_id, day, prompt_tokens, "
+                "completion_tokens, reasoning_tokens, cost_usd) "
+                "VALUES (:u, :c, :d, :p, :o, :r, :cost) "
+                "ON CONFLICT (user_id, course_id, day) DO UPDATE SET "
+                "prompt_tokens = ocr_usage.prompt_tokens + EXCLUDED.prompt_tokens, "
+                "completion_tokens = ocr_usage.completion_tokens + EXCLUDED.completion_tokens, "
+                "reasoning_tokens = ocr_usage.reasoning_tokens + EXCLUDED.reasoning_tokens, "
+                "cost_usd = ocr_usage.cost_usd + EXCLUDED.cost_usd"
+            ),
+            {
+                "u": user_id,
+                "c": course_id,
+                "d": day or datetime.now(UTC).date(),
+                "p": prompt_tokens,
+                "o": completion_tokens,
+                "r": reasoning_tokens,
+                "cost": round(cost_usd, 6),
+            },
+        )
+
+
+def ocr_usage_today(*, user_id: str, course_id: str | None = None) -> int:
+    """Pages reserved today (UTC) by this student, or by this student in one course."""
+    ensure_schema()
+    with engine.connect() as conn:
+        return int(
+            conn.execute(
+                text(
+                    "SELECT COALESCE(sum(pages), 0) FROM ocr_usage WHERE user_id = :u "
+                    "AND day = :d AND (CAST(:c AS TEXT) IS NULL OR course_id = :c)"
+                ),
+                {"u": user_id, "d": datetime.now(UTC).date(), "c": course_id},
+            ).scalar_one()
+        )
+
+
 def save_document(
     course_id: str,
     doc_id: str,

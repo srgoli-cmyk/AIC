@@ -13,7 +13,10 @@ import hashlib
 import io
 import logging
 import re
+import threading
+import unicodedata
 import zipfile
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -44,12 +47,11 @@ EMBED_BATCH = 32
 # text and a vision model reads them. Decks with a few picture slides are left alone.
 SCANNED_SHARE = 0.8
 MAX_OCR_PAGES = 40  # the upload waits for OCR; the extension gives up after two minutes
-OCR_WORKERS = 8
-# 216 dpi. At 108 dpi the model misread 5 of 30 bubbles on a real answer sheet (a filled D
-# taken for C); at 216 dpi it read all 30 in 8 of 8 runs.
-OCR_SCALE = 3.0
+OCR_WORKERS = 4
+# The render resolution is the OCR_DPI setting (default 150; 72 dpi is scale 1.0). A real answer
+# sheet read at 108 dpi misread 5 of 30 bubbles, so do not go much lower for bubble sheets.
 # A page can declare any size; the image's longer side is capped so one page cannot render
-# into gigabytes. A letter page at OCR_SCALE is 2376 px tall.
+# into gigabytes. A letter page at 300 dpi is 3300 px tall, so the cap also limits OCR_DPI.
 OCR_MAX_SIDE_PX = 2600
 OCR_TIMEOUT_SEC = 90
 OCR_MAX_TOKENS = 4000
@@ -109,7 +111,17 @@ def _tidy(text: str) -> str:
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()[:MAX_PAGE_CHARS]
 
 
-def _pdf_pages(data: bytes, ocr: bool) -> list[str]:
+@dataclass(frozen=True)
+class OcrJob:
+    """Whose file this is, for the OCR cache (per student) and the daily budget (per student and
+    course). `doc_id` is only for the log line."""
+
+    user_id: str
+    course_id: str
+    doc_id: str
+
+
+def _pdf_pages(data: bytes, ocr: OcrJob | None) -> list[str]:
     from pypdf import PdfReader  # noqa: PLC0415 (lazy: only needed when a file arrives)
 
     reader = PdfReader(io.BytesIO(data))
@@ -123,7 +135,7 @@ def _pdf_pages(data: bytes, ocr: bool) -> list[str]:
             pages.append(_tidy(page.extract_text() or ""))
         except Exception:  # one broken page should not lose the rest
             pages.append("")
-    return _ocr_if_scanned(data, pages) if ocr else pages
+    return _ocr_if_scanned(data, pages, ocr) if ocr else pages
 
 
 def _is_scanned(pages: list[str]) -> bool:
@@ -131,26 +143,138 @@ def _is_scanned(pages: list[str]) -> bool:
     return bool(pages) and empty >= SCANNED_SHARE * len(pages)
 
 
-def _ocr_if_scanned(data: bytes, pages: list[str]) -> list[str]:
-    """A scanned PDF's textless pages, read by the vision model (the first MAX_OCR_PAGES of
-    them). Any other PDF, or one that cannot be OCRed here (no key, no renderer), comes back
-    as it was."""
-    if not _is_scanned(pages) or not settings.openrouter_api_key:
+@dataclass
+class _OcrTotals:
+    """What one file's OCR calls used. Numbers only."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost_usd: float = 0.0
+
+    def add(self, result: answer.LlmResult) -> None:
+        self.prompt_tokens += result.prompt_tokens
+        self.completion_tokens += result.completion_tokens
+        self.reasoning_tokens += result.reasoning_tokens
+        self.cost_usd += result.cost_usd
+
+
+@dataclass
+class _PageRead:
+    text: str  # "" if nothing usable
+    model: str
+    fallback: bool  # the fallback model was also called for this page
+    totals: _OcrTotals
+    sent: bool = True  # False: no request was made (nothing to render, or the file was stopped)
+
+
+def _ocr_if_scanned(data: bytes, pages: list[str], job: OcrJob) -> list[str]:
+    """A scanned PDF's textless pages filled in: first from this student's OCR cache (free, also
+    with OCR switched off), then by the vision model for as many of the rest as the file limit and
+    today's course and student budgets allow. Pages beyond that stay "". Any other PDF comes
+    back as it was."""
+    if not _is_scanned(pages):
         return pages
-    todo = [i for i, p in enumerate(pages) if len(p) < MIN_PAGE_CHARS][:MAX_OCR_PAGES]
-    try:
-        images = _render(data, todo)
-    except Exception as exc:  # pypdfium2 missing or the file will not render
-        log.warning("scanned PDF not rendered for OCR (%s)", type(exc).__name__)
-        return pages
-    with ThreadPoolExecutor(OCR_WORKERS) as pool:
-        read = list(pool.map(_ocr_page, images))
+    needed = [i for i, p in enumerate(pages) if len(p) < MIN_PAGE_CHARS]
+    content_hash = hashlib.sha256(data).hexdigest()
+    cached = {
+        i: t for i, t in db.ocr_cached(content_hash, needed, user_id=job.user_id).items() if t
+    }
     out = list(pages)
-    for i, text in zip(todo, read, strict=True):
-        if text:
-            out[i] = text
-    log.info("scanned PDF: %d of %d pages read by OCR", sum(bool(t) for t in read), len(todo))
+    for i, text in cached.items():
+        out[i] = text
+    missing = [i for i in needed if i not in cached]
+    totals = _OcrTotals()
+    sent = fallbacks = 0
+    limit = "none"
+    if missing:
+        can_call = settings.ocr_enabled and bool(settings.openrouter_api_key)
+        wanted = min(len(missing), MAX_OCR_PAGES) if can_call else 0
+        if not can_call:
+            limit = "disabled"
+        elif wanted < len(missing):
+            limit = "file"
+        granted, cut_by = (0, None)
+        if wanted:
+            granted, cut_by = db.ocr_reserve(
+                job.course_id,
+                wanted,
+                user_id=job.user_id,
+                course_limit=settings.ocr_pages_per_course_day,
+                student_limit=settings.ocr_pages_per_student_day,
+            )
+            if cut_by:
+                limit = cut_by
+        todo = missing[:granted]
+        if todo:
+            try:
+                images = _render(data, todo)
+            except Exception as exc:  # pypdfium2 missing or the file will not render
+                log.warning("scanned PDF not rendered for OCR (%s)", type(exc).__name__)
+                db.ocr_release(job.course_id, granted, user_id=job.user_id)  # nothing was sent
+                todo = []
+        if todo:
+            # Set by the first HTTP 400: the request itself is refused (for example a reasoning
+            # value the model does not allow), so every other page would fail and be paid for.
+            stop = threading.Event()
+            with ThreadPoolExecutor(OCR_WORKERS) as pool:
+                reads = list(pool.map(lambda image: _read_page(image, stop), images))
+            sent = sum(r.sent for r in reads)
+            # Pages that were reserved but never sent do not use up the day's budget.
+            db.ocr_release(job.course_id, granted - sent, user_id=job.user_id)
+            if stop.is_set():
+                log.warning(
+                    "ocr stopped course=%s doc=%s: the model refused the request (HTTP 400); "
+                    "check OPENROUTER_OCR_REASONING and the OCR model settings",
+                    job.course_id,
+                    job.doc_id,
+                )
+                if limit == "none":
+                    limit = "rejected"
+            rows = []
+            for i, read in zip(todo, reads, strict=True):
+                totals.prompt_tokens += read.totals.prompt_tokens
+                totals.completion_tokens += read.totals.completion_tokens
+                totals.reasoning_tokens += read.totals.reasoning_tokens
+                totals.cost_usd += read.totals.cost_usd
+                fallbacks += read.fallback
+                if read.text:
+                    out[i] = read.text
+                    rows.append((i, read.text, read.model))
+            db.ocr_cache_put(content_hash, rows, user_id=job.user_id)
+            db.ocr_record_usage(
+                job.course_id,
+                user_id=job.user_id,
+                prompt_tokens=totals.prompt_tokens,
+                completion_tokens=totals.completion_tokens,
+                reasoning_tokens=totals.reasoning_tokens,
+                cost_usd=totals.cost_usd,
+            )
+    not_read = sum(len(out[i]) < MIN_PAGE_CHARS for i in needed)
+    # One line per file: ids and numbers only, never a file name or page text.
+    log.info(
+        "ocr course=%s doc=%s pages_needed=%d cached=%d ocr=%d fallback=%d not_read=%d "
+        "limit=%s prompt_tokens=%d completion_tokens=%d reasoning_tokens=%d cost_usd=%.4f",
+        job.course_id,
+        job.doc_id,
+        len(needed),
+        len(cached),
+        sent,
+        fallbacks,
+        not_read,
+        limit,
+        totals.prompt_tokens,
+        totals.completion_tokens,
+        totals.reasoning_tokens,
+        totals.cost_usd,
+    )
     return out
+
+
+def render_scale(longest_points: float, dpi: int) -> float:
+    """The render scale for a page whose longer side is `longest_points` (1/72 inch): `dpi` / 72,
+    but never so large that the image's longer side passes OCR_MAX_SIDE_PX."""
+    return min(dpi / 72, OCR_MAX_SIDE_PX / longest_points)
 
 
 def _render(data: bytes, indexes: list[int]) -> list[bytes]:
@@ -166,7 +290,7 @@ def _render(data: bytes, indexes: list[int]) -> list[bytes]:
             if not 0 < longest < 1e6:
                 images.append(b"")
                 continue
-            bitmap = page.render(scale=min(OCR_SCALE, OCR_MAX_SIDE_PX / longest), grayscale=True)
+            bitmap = page.render(scale=render_scale(longest, settings.ocr_dpi), grayscale=True)
             buf = io.BytesIO()
             bitmap.to_pil().save(buf, format="JPEG", quality=80)
             images.append(buf.getvalue())
@@ -176,10 +300,69 @@ def _render(data: bytes, indexes: list[int]) -> list[bytes]:
         pdf.close()
 
 
-def _ocr_page(image: bytes) -> str:
-    """The page's text from the vision model, or "" if it could not be read."""
-    if not image:
-        return ""
+def looks_garbled(text: str) -> bool:
+    """True when OCR output is probably junk rather than a page's text: mostly replacement or
+    control characters, a long text with almost no letters or digits, or a loop (one line or one
+    word repeated to make up most of it). Short honest pages ("1. B") are never garbled."""
+    text = text.strip()
+    if not text:
+        return False  # empty is handled as its own case
+    bad = sum(c == "�" or (unicodedata.category(c) == "Cc" and c not in "\n\r\t") for c in text)
+    if len(text) >= 10 and bad > 0.1 * len(text):
+        return True
+    visible = [c for c in text if not c.isspace()]
+    if len(visible) >= 100 and sum(c.isalnum() for c in visible) < 0.25 * len(visible):
+        return True
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) >= 6 and Counter(lines).most_common(1)[0][1] > 0.5 * len(lines):
+        return True
+    words = text.split()
+    if len(words) >= 50 and Counter(words).most_common(1)[0][1] > 0.7 * len(words):
+        return True
+    return len(words) >= 100 and len(set(words)) <= 0.05 * len(words)
+
+
+def _read_page(image: bytes, stop: threading.Event | None = None) -> _PageRead:
+    """One page: the cheap model first, the fallback model only when the cheap result is empty,
+    cut off at the token limit, garbled, or the call failed (an HTTP 400 included: the fallback
+    is tried once for that page). Both calls are paid, and both are counted in `totals`. The
+    page is one budget page either way. Once `stop` is set (a 400 on another page) no new page
+    is started."""
+    totals = _OcrTotals()
+    model = settings.openrouter_ocr_model
+    if not image or (stop is not None and stop.is_set()):
+        return _PageRead("", model, False, totals, sent=False)
+    first = _ocr_call(image, model, stop)
+    first_text = ""
+    retry = first is None
+    if first is not None:
+        totals.add(first)
+        first_text = _tidy(first.text)
+        retry = not first_text or first.finish_reason == "length" or looks_garbled(first_text)
+    fallback_model = settings.openrouter_ocr_fallback_model.strip()
+    second = None
+    tried_fallback = retry and bool(fallback_model) and fallback_model != model
+    if tried_fallback:
+        second = _ocr_call(image, fallback_model, stop)
+        if second is not None:
+            totals.add(second)
+    # The fallback's text wins when it is usable; a cut-off page is still better than none.
+    # Garbled text is never kept.
+    candidates = []
+    if second is not None:
+        candidates.append((_tidy(second.text), fallback_model))
+    candidates.append((first_text, model))
+    for text, used in candidates:
+        if text and not looks_garbled(text):
+            return _PageRead(text, used, tried_fallback, totals)
+    return _PageRead("", model, tried_fallback, totals)
+
+
+def _ocr_call(
+    image: bytes, model: str, stop: threading.Event | None = None
+) -> answer.LlmResult | None:
+    """One vision-model call for one page image, or None if it failed (the status or error type
+    is already logged). An HTTP 400 also sets `stop`."""
     url = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
     messages = [
         {
@@ -191,17 +374,21 @@ def _ocr_page(image: bytes) -> str:
         }
     ]
     try:
-        text = answer.call_llm(
+        return answer.call_llm_usage(
             messages,
-            model=settings.openrouter_ocr_model,
+            model=model,
             max_tokens=OCR_MAX_TOKENS,
             timeout=OCR_TIMEOUT_SEC,
-            # Empty is the default: OPENROUTER_REASONING is for the answer model, not this one.
-            reasoning="",
+            # OCR has its own reasoning setting (minimal by default), for both OCR models.
+            reasoning=settings.openrouter_ocr_reasoning,
+            reasoning_setting="OPENROUTER_OCR_REASONING",
         )
+    except answer.RequestRejected:
+        if stop is not None:
+            stop.set()
+        return None
     except answer.AnswerUnavailable:
-        return ""
-    return _tidy(text)
+        return None
 
 
 def _pptx_pages(data: bytes) -> list[str]:
@@ -229,10 +416,11 @@ def _pptx_pages(data: bytes) -> list[str]:
     return pages
 
 
-def extract_pages(data: bytes, *, ocr: bool = False) -> list[str]:
-    """The text of each page or slide, in order ("" for one with none). With `ocr`, a scanned
-    PDF is read by the vision model (paid calls, so only for files the student's own sync
-    sends). Raises UnreadableDocument for anything that is not a readable PDF or PowerPoint."""
+def extract_pages(data: bytes, *, ocr: OcrJob | None = None) -> list[str]:
+    """The text of each page or slide, in order ("" for one with none). With an `ocr` job, a
+    scanned PDF is read from the student's OCR cache and then by the vision model (paid calls,
+    so only for files the student's own sync sends, and within the daily budget). Raises
+    UnreadableDocument for anything that is not a readable PDF or PowerPoint."""
     kind = kind_of(data)
     if kind is None:
         raise UnreadableDocument
@@ -317,7 +505,7 @@ def store(
     sections); otherwise `data` must be a PDF or PowerPoint.
     Returns (pages, chunks). Raises UnreadableDocument; a document with no text at all is one."""
     if pages is None:
-        pages = extract_pages(data, ocr=ocr)
+        pages = extract_pages(data, ocr=OcrJob(user_id, course_id, doc_id) if ocr else None)
     else:
         pages = [_tidy(p) for p in pages[:MAX_PAGES]]
     chunks = chunk_pages(pages)

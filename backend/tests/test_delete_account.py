@@ -26,6 +26,8 @@ USER_TABLES = [
     "documents",
     "doc_chunks",
     "course_sites",
+    "ocr_pages",
+    "ocr_usage",
     "sessions",
     "auth_exchange_codes",
 ]
@@ -64,6 +66,9 @@ def _fill(student: dict) -> None:
             {"u": student["id"], "c": CID},
         )
     auth_db.create_extension_code(student["id"], "A" * 43)
+    db.ocr_cache_put("h" * 64, [(0, "page text read by ocr", "model")], user_id=student["id"])
+    granted = db.ocr_reserve(CID, 1, user_id=student["id"], course_limit=5, student_limit=5)
+    assert granted == (1, None)
 
 
 def _counts(user_id: str) -> dict[str, int]:

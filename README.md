@@ -96,7 +96,12 @@ One OAuth client serves the whole team. Whoever looks after it:
 | `SESSION_SECRET` | Signs the sign-in state; at least 32 random characters (`openssl rand -base64 48`) |
 | `EXTENSION_ID` | The only extension allowed to call the backend from its own origin (default `gdgflcpoijokbdnckcojphfoinhkbbmd`, the id the manifest key gives) |
 | `ALLOWED_HOSTS` | Host names the backend answers to (default `localhost,127.0.0.1`); any other `Host` gets 400 |
-| `OPENROUTER_OCR_MODEL` | Vision model that reads scanned PDFs, page images to text and LaTeX (default `google/gemini-3.5-flash`). Only used for Canvas PDFs that have almost no text |
+| `OPENROUTER_OCR_MODEL` | Vision model that reads scanned PDFs, page images to text and LaTeX (default `google/gemini-3.5-flash-lite`). Only used for Canvas PDFs that have almost no text. A page is read once per student: the same file again costs nothing |
+| `OPENROUTER_OCR_FALLBACK_MODEL` | Reads a page again when the OCR model's text is empty, cut off or garbled (default `google/gemini-3.5-flash`; empty: no fallback) |
+| `OPENROUTER_OCR_REASONING` | Reasoning for both OCR models (default `minimal`; Gemini 3.5 refuses `off`) |
+| `OCR_ENABLED` | `false` turns OCR off; pages read before stay readable (default `true`) |
+| `OCR_DPI` | Resolution scanned pages are sent at (default `150`) |
+| `OCR_PAGES_PER_COURSE_DAY`, `OCR_PAGES_PER_STUDENT_DAY` | Daily OCR limits (default `100` and `300`); pages over them are left unread and logged |
 
 ## Working on it
 

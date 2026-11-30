@@ -10,6 +10,41 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 
+def _warn(setting_name: str) -> None:
+    # Names the setting only, never its value.
+    logging.getLogger("aic").warning("%s has an unusable value; using the default", setting_name)
+
+
+def env_bool(name: str, default: bool) -> bool:
+    """true/false/1/0/yes/no, case-insensitive. Unset or empty is the default; anything else is
+    the default too, with a warning that names the setting."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned in ("true", "1", "yes"):
+        return True
+    if cleaned in ("false", "0", "no"):
+        return False
+    _warn(name)
+    return default
+
+
+def env_int(name: str, default: int, low: int, high: int | None = None) -> int:
+    """An integer clamped to [low, high]. Unset, empty or not a number is the default (with a
+    warning for the last case)."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        _warn(name)
+        return default
+    value = max(low, value)
+    return value if high is None else min(high, value)
+
+
 @dataclass(frozen=True)
 class Settings:
     # repr=False: a repr of Settings (e.g. in an assertion failure or a log line) must not print
@@ -26,8 +61,25 @@ class Settings:
     # reasoning model: the writing model gets matrix arithmetic wrong far more often.
     openrouter_check_model: str = os.getenv("OPENROUTER_CHECK_MODEL", "openai/gpt-5.6-luna")
     # Reads scanned PDFs (pages that are pictures of text): a vision model that writes out each
-    # page, math as LaTeX. Only used when a PDF has almost no text of its own.
-    openrouter_ocr_model: str = os.getenv("OPENROUTER_OCR_MODEL", "google/gemini-3.5-flash")
+    # page, math as LaTeX. Only used when a PDF has almost no text of its own. The cheap model
+    # reads every page first; the fallback model re-reads only a page the cheap one failed on
+    # (empty, cut off, garbled or an error). An empty fallback turns the fallback off.
+    openrouter_ocr_model: str = os.getenv("OPENROUTER_OCR_MODEL", "google/gemini-3.5-flash-lite")
+    openrouter_ocr_fallback_model: str = os.getenv(
+        "OPENROUTER_OCR_FALLBACK_MODEL", "google/gemini-3.5-flash"
+    )
+    # Reasoning for both OCR models (same values as the other *_REASONING settings). Thinking
+    # models spend most of an OCR bill on reasoning tokens, so keep it low. The default is
+    # `minimal`, not `off`: the Gemini 3.5 flash models answer HTTP 400 ("reasoning is mandatory")
+    # to {"enabled": false}. `off` is still accepted for OCR models that allow it.
+    openrouter_ocr_reasoning: str = os.getenv("OPENROUTER_OCR_REASONING", "minimal")
+    # OCR_ENABLED=false makes no OCR request at all; pages already read (the cache) still count.
+    ocr_enabled: bool = env_bool("OCR_ENABLED", True)
+    # Render resolution of a page sent to the model (72 dpi = scale 1.0).
+    ocr_dpi: int = env_int("OCR_DPI", 150, 72, 300)
+    # Hard daily limits on pages sent to OCR (UTC days). 0 means no OCR.
+    ocr_pages_per_course_day: int = env_int("OCR_PAGES_PER_COURSE_DAY", 100, 0)
+    ocr_pages_per_student_day: int = env_int("OCR_PAGES_PER_STUDENT_DAY", 300, 0)
     # Reasoning per model: empty (default, send nothing), off, or an effort level; see
     # reasoning_payload. Reasoning models can spend the whole token limit thinking and come back
     # cut off, so `off` is the usual fix for the answer model. The default is `off`; getenv only
