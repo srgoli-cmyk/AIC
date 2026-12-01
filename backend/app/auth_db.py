@@ -28,11 +28,12 @@ VALID_SESSION_KINDS: tuple[str, ...] = ("web", "extension")
 class User(db.Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    google_sub: Mapped[str] = mapped_column(Text, unique=True)
+    google_sub: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
     email: Mapped[str] = mapped_column(Text, unique=True)
     name: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_login_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class UserSession(db.Base):
@@ -97,7 +98,12 @@ def upsert_user(google_sub: str, email: str, name: str) -> UserRecord:
     A `local-cli:` placeholder is deliberately NOT adopted by the first real login with its
     address. Adopting would let whoever ran `dev_session` for that address pre-seed data (and
     sessions) in the account of the person who later signs in. The placeholder's owner has to
-    be dealt with by hand, for example by deleting that user."""
+    be dealt with by hand, for example by deleting that user.
+
+    An email + password account with the same address is DELETED first, with everything synced
+    to it. Its email was never verified, so it may belong to someone else; adopting it would let
+    that person pre-seed data in this student's account or keep signing in with the password.
+    Google has verified the address, so the Google account wins."""
     db.ensure_schema()
     now = datetime.now(UTC)
     normalized_email = email.strip().lower()
@@ -124,12 +130,64 @@ def upsert_user(google_sub: str, email: str, name: str) -> UserRecord:
     )
     try:
         with Session(db.engine) as session, session.begin():
+            session.execute(
+                delete(User).where(
+                    User.email == normalized_email,
+                    User.google_sub.is_(None),
+                    User.id != db.LOCAL_USER_ID,
+                )
+            )
             row = session.execute(stmt).one()
             return UserRecord(id=row[0], email=row[1], name=row[2])
     except IntegrityError:
         # `google_sub` conflicts are handled by ON CONFLICT above, so the only unique rule left
         # that can fire is UNIQUE(email). The driver's message holds the address; drop it.
         raise EmailInUse from None
+
+
+def create_password_user(email: str, name: str, password_hash: str) -> UserRecord:
+    """Create an email + password account. `email` must already be normalized. Raises EmailInUse
+    when any account (Google or password) already has this address; nothing is written then."""
+    db.ensure_schema()
+    now = datetime.now(UTC)
+    display_name = name.strip() or email.split("@", 1)[0]
+    stmt = (
+        insert(User)
+        .values(
+            id=_new_id("usr"),
+            google_sub=None,
+            email=email,
+            name=display_name,
+            created_at=now,
+            last_login_at=now,
+            password_hash=password_hash,
+        )
+        .on_conflict_do_nothing(index_elements=[User.email])
+        .returning(User.id, User.email, User.name)
+    )
+    with Session(db.engine) as session, session.begin():
+        row = session.execute(stmt).one_or_none()
+    if row is None:
+        raise EmailInUse
+    return UserRecord(id=row[0], email=row[1], name=row[2])
+
+
+def password_login(email: str) -> tuple[UserRecord, str] | None:
+    """The account and its password hash for this normalized email, or None when there is no
+    account or it has no password (a Google account)."""
+    db.ensure_schema()
+    with Session(db.engine) as session:
+        user = session.execute(select(User).where(User.email == email)).scalar_one_or_none()
+        if user is None or not user.password_hash:
+            return None
+        return _to_record(user), user.password_hash
+
+
+def touch_login(user_id: str) -> None:
+    with Session(db.engine) as session, session.begin():
+        user = session.get(User, user_id)
+        if user is not None:
+            user.last_login_at = datetime.now(UTC)
 
 
 def get_user(user_id: str) -> UserRecord | None:

@@ -88,6 +88,22 @@ export async function logout() {
 }
 
 /**
+ * Email + password: create an account, or sign in to one (POST /auth/password/signup|login).
+ * Both set the session cookie and return { id, email, name }; errors carry the backend's text.
+ */
+export async function passwordSignup(email, password, name) {
+  return call("/auth/password/signup", jsonPost({ email, password, name }), 15000);
+}
+
+export async function passwordLogin(email, password) {
+  return call("/auth/password/login", jsonPost({ email, password }), 15000);
+}
+
+function jsonPost(body) {
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+/**
  * URL to initiate Google OIDC login with PKCE for web client.
  */
 export function loginUrl() {

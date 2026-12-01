@@ -174,6 +174,9 @@ class Settings:
     session_ttl_days: int = int(os.getenv("SESSION_TTL_DAYS", "30"))
     extension_token_ttl_days: int = int(os.getenv("EXTENSION_TOKEN_TTL_DAYS", "90"))
     cookie_secure: bool = os.getenv("COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes")
+    # Email + password accounts (any email domain). `false` turns off new sign-ups; existing
+    # password accounts can still sign in.
+    password_signup: bool = env_bool("PASSWORD_SIGNUP", True)
 
 
 settings = Settings()

@@ -16,7 +16,7 @@ Public HTML pages, no login: the landing page and the privacy policy (with its "
 Response `200`: `{"status": "ok"}`
 
 ## Auth
-All endpoints except `/health`, `/openapi.json`, and `/auth/*` require a verified `@ucsd.edu` student.
+All endpoints except `/health`, `/openapi.json`, and `/auth/*` require a signed-in student: a verified `@ucsd.edu` Google account, or an email + password account (any email domain).
 Clients authenticate in one of two ways:
 - **Web app**: `HttpOnly` session cookie `aic_session` (`SameSite=Lax`; `Secure` in HTTPS deployments).
 - **Chrome extension**: `Authorization: Bearer <token>` header.
@@ -90,6 +90,21 @@ Deletes the signed-in student's account and all data stored for it (courses, lec
 Auth: session cookie or `Authorization: Bearer`. A foreign `Origin` without a valid Bearer token is `403` (see Origins and CORS).
 Response `204`, no body; the `aic_session` cookie is cleared.
 `401 {"detail": "not authenticated"}` when not signed in or the account is already gone. `403` for the placeholder `usr_local` account.
+
+### POST /auth/password/signup
+Body: `{"email": "pat@example.com", "password": "...", "name": "Pat"}` (`name` optional, at most 100 characters; unknown fields `422`).
+Creates an email + password account and signs this browser in: response `200` with the `/auth/me` shape and the `aic_session` cookie (a `web` session, so the page pairs the extension through `POST /auth/extension/code` as after Google sign-in). The password is stored only as a scrypt hash.
+- `422` with a plain `detail` text: not an email address, or a password under 10 or over 256 characters.
+- `409`: any account (Google or password) already has this email.
+- `403`: sign-up is turned off (env `PASSWORD_SIGNUP=false`).
+- `429`: more than 100 new accounts on this server in the last hour.
+
+The email is not verified. If a Google sign-in later arrives with the same address, the password account and everything synced to it are deleted and a new Google account is made, so nobody can pre-fill or keep access to a UCSD student's account by signing up with their address.
+
+### POST /auth/password/login
+Body: `{"email": "...", "password": "..."}`. Response `200` with the `/auth/me` shape and the `aic_session` cookie.
+- `401 {"detail": "Wrong email or password."}` for an unknown email, a wrong password, or a Google account (same answer and about the same time for each).
+- `429`: 10 failed tries for this email in 15 minutes.
 
 ### GET /auth/me
 Requires a valid `aic_session` cookie or `Authorization: Bearer <token>`.

@@ -52,6 +52,7 @@
       .login-cta { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 10px 14px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-weight: 600; font-size: 13px; cursor: pointer; transition: background 0.2s ease, border-color 0.2s ease; }
       .login-cta:hover { background: var(--raised); border-color: var(--quiet); }
       .google-icon { flex: none; display: block; }
+      .auth-email { display: block; margin-top: 6px; font-size: 11px; color: var(--muted, #5a7189); }
       .auth-error { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: #fde8e4; border: 1px solid var(--bad); color: var(--bad); font-size: 11px; line-height: 1.4; }
       [hidden] { display: none !important; }
     </style>
@@ -73,6 +74,7 @@
           </svg>
           <span>Sign in with UCSD Google</span>
         </button>
+        <a id="auth-email" class="auth-email" href="#" target="_blank" rel="noopener">Use email instead? Sign in on the website</a>
         <div id="auth-error" class="auth-error" hidden></div>
       </div>
     </div>

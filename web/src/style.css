@@ -76,6 +76,16 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
 .login-cta { text-decoration: none; display: inline-flex; align-items: center; gap: 12px; padding: 14px 26px; border-radius: 999px; background: #ffffff; color: #1f1f1f; font-weight: 600; font-size: 16px; transition: transform 0.25s var(--ease), box-shadow 0.25s ease; margin-top: 6px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); }
 .login-cta:hover { transform: translateY(-2px); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
 .google-icon { flex: none; display: block; }
+.login-or { width: 100%; display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+.login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.password-form { width: 100%; display: flex; flex-direction: column; gap: 12px; }
+.password-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.password-form label[hidden] { display: none; }
+.password-form input { font: inherit; font-size: 16px; color: var(--ink); padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg, transparent); }
+.password-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pw-hint, .pw-switch { margin: 0; font-size: 13px; color: var(--muted); }
+.login-submit { align-self: flex-start; font: inherit; font-weight: 600; font-size: 16px; padding: 12px 26px; border-radius: 999px; border: 0; background: var(--accent); color: var(--on-accent, #0f2238); cursor: pointer; }
+.login-submit:disabled { opacity: 0.6; cursor: default; }
 .login-footer { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .link-btn { cursor: pointer; border: 0; background: none; padding: 0; color: var(--muted); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .link-btn:hover { color: var(--ink); }

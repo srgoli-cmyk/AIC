@@ -56,7 +56,7 @@ test("SYNC refuses when unauthenticated", async () => {
   const { listener } = await load({ stored: {} });
   const sync = await ask(listener, { type: "SYNC" });
   assert.equal(sync.ok, false);
-  assert.match(sync.error, /Sign in with your @ucsd.edu Google account/);
+  assert.match(sync.error, /Sign in to sync courses/);
 });
 
 test("a handler that throws answers with a fixed message, not the error text", async () => {

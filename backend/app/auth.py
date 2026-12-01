@@ -1,8 +1,11 @@
-"""Google OAuth 2.0 (OpenID Connect) authentication with @ucsd.edu domain enforcement.
+"""Sign-in: Google OAuth 2.0 (OpenID Connect) with @ucsd.edu domain enforcement, and email +
+password accounts.
 
 Provides server-side sign-in endpoints for both the web interface (HttpOnly session cookies)
-and the Chrome extension (revocable bearer tokens via single-use exchange codes).
-No passwords or Google OAuth access/refresh tokens are ever stored in the database.
+and the Chrome extension (revocable bearer tokens via single-use exchange codes). Google OAuth
+access/refresh tokens are never stored; passwords are stored only as scrypt hashes
+(app/passwords.py). A password account signs the extension in through the web page's pairing
+(POST /auth/extension/code), like a Google one.
 """
 
 import base64
@@ -13,15 +16,17 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
+from collections import deque
 from typing import Annotated
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import auth_db, config
+from . import auth_db, config, passwords
 from .config import settings
 from .schemas import (
     AuthUser,
@@ -30,6 +35,8 @@ from .schemas import (
     ExtensionExchangeRequest,
     ExtensionExchangeResponse,
     ExtensionIdsResponse,
+    PasswordLoginRequest,
+    PasswordSignupRequest,
 )
 
 log = logging.getLogger("aic")
@@ -548,6 +555,111 @@ def extension_exchange(body: ExtensionExchangeRequest) -> ExtensionExchangeRespo
     return ExtensionExchangeResponse(
         token=token, user=AuthUser(id=user.id, email=user.email, name=user.name)
     )
+
+
+# --- Email + password ---
+
+# In memory, per process: enough to slow guessing on one small server. Failed logins per email,
+# and sign-ups across the whole server (behind Caddy every request has the proxy's address).
+LOGIN_FAILS_ALLOWED = 10
+LOGIN_FAIL_WINDOW = 15 * 60
+SIGNUPS_ALLOWED = 100
+SIGNUP_WINDOW = 60 * 60
+_login_fails: dict[str, deque[float]] = {}
+_signups: deque[float] = deque()
+_limit_lock = threading.Lock()
+
+
+def _recent(events: deque[float], window: float, now: float) -> int:
+    while events and events[0] <= now - window:
+        events.popleft()
+    return len(events)
+
+
+def _login_blocked(email: str) -> bool:
+    with _limit_lock:
+        events = _login_fails.get(email)
+        return bool(events) and _recent(events, LOGIN_FAIL_WINDOW, time.monotonic()) >= (
+            LOGIN_FAILS_ALLOWED
+        )
+
+
+def _note_login_fail(email: str) -> None:
+    with _limit_lock:
+        if len(_login_fails) > 10_000:  # never grows without bound
+            _login_fails.clear()
+        _login_fails.setdefault(email, deque()).append(time.monotonic())
+
+
+def _take_signup_slot() -> bool:
+    with _limit_lock:
+        now = time.monotonic()
+        if _recent(_signups, SIGNUP_WINDOW, now) >= SIGNUPS_ALLOWED:
+            return False
+        _signups.append(now)
+        return True
+
+
+def _signed_in(user: auth_db.UserRecord) -> JSONResponse:
+    """A fresh web session for `user`, set as the cookie. The page then pairs the extension."""
+    raw_session_token, _ = auth_db.create_session(
+        user.id,
+        kind="web",
+        ttl_days=settings.session_ttl_days,
+        session_group_id=auth_db.new_session_group_id(),
+    )
+    res = JSONResponse(AuthUser(id=user.id, email=user.email, name=user.name).model_dump())
+    _set_session_cookie(res, raw_session_token)
+    return res
+
+
+@router.post("/password/signup", response_model=AuthUser)
+def password_signup(body: PasswordSignupRequest) -> JSONResponse:
+    """Create an email + password account and sign the browser in."""
+    if not settings.password_signup:
+        raise HTTPException(status_code=403, detail="Sign-up with email is turned off.")
+    email = passwords.normalize_email(body.email)
+    if email is None:
+        raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    problem = passwords.password_problem(body.password)
+    if problem:
+        raise HTTPException(status_code=422, detail=problem)
+    if not _take_signup_slot():
+        raise HTTPException(status_code=429, detail="Too many new accounts. Try again later.")
+    try:
+        user = auth_db.create_password_user(
+            email, body.name, passwords.hash_password(body.password)
+        )
+    except auth_db.EmailInUse:
+        # Same answer whether the address has a Google or a password account.
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists. Sign in instead.",
+        ) from None
+    log.info("password account created")
+    return _signed_in(user)
+
+
+@router.post("/password/login", response_model=AuthUser)
+def password_login(body: PasswordLoginRequest) -> JSONResponse:
+    """Sign the browser in with an email + password account."""
+    wrong = HTTPException(status_code=401, detail="Wrong email or password.")
+    email = passwords.normalize_email(body.email)
+    if email is None:
+        raise wrong
+    if _login_blocked(email):
+        raise HTTPException(status_code=429, detail="Too many tries. Wait 15 minutes.")
+    found = auth_db.password_login(email)
+    if found is None:
+        passwords.burn_time(body.password)
+        _note_login_fail(email)
+        raise wrong
+    user, stored = found
+    if not passwords.verify_password(body.password, stored):
+        _note_login_fail(email)
+        raise wrong
+    auth_db.touch_login(user.id)
+    return _signed_in(user)
 
 
 @router.get("/me", response_model=AuthUser)
