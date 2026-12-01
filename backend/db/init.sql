@@ -2,16 +2,21 @@
 -- startup and on first database use (app/db.py), so every statement must stay idempotent.
 CREATE EXTENSION IF NOT EXISTS vector;
 
--- Authenticated UCSD students. No passwords or Google OAuth access/refresh tokens are stored;
--- Google verifies identity and `google_sub` is Google's permanent, non-secret subject id.
+-- Students. A Google account has `google_sub` (Google's permanent, non-secret subject id); an
+-- email + password account has `password_hash` (scrypt, see app/passwords.py) and no google_sub.
+-- No Google OAuth access/refresh tokens and no plain passwords are stored.
 CREATE TABLE IF NOT EXISTS users (
     id            TEXT PRIMARY KEY,              -- opaque "usr_<random>" id
-    google_sub    TEXT NOT NULL UNIQUE,
-    email         TEXT NOT NULL UNIQUE,          -- lowercased @ucsd.edu email
+    google_sub    TEXT UNIQUE,
+    email         TEXT NOT NULL UNIQUE,          -- lowercased email
     name          TEXT NOT NULL,
     created_at    TIMESTAMPTZ NOT NULL,
-    last_login_at TIMESTAMPTZ NOT NULL
+    last_login_at TIMESTAMPTZ NOT NULL,
+    password_hash TEXT
 );
+
+ALTER TABLE users ALTER COLUMN google_sub DROP NOT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
 
 -- Active web cookie sessions ("web") and Chrome extension bearer tokens ("extension").
 -- Only the SHA-256 hash of each 256-bit random token is stored so a DB dump cannot hijack logins.

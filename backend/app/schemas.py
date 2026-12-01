@@ -256,6 +256,17 @@ class AuthUser(BaseModel):
     name: str
 
 
+class PasswordSignupRequest(_Strict):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=256)
+    name: str = Field(default="", max_length=100)
+
+
+class PasswordLoginRequest(_Strict):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=256)
+
+
 class ExtensionCodeRequest(_Strict):
     challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 

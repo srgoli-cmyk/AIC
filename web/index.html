@@ -36,7 +36,7 @@
           <div class="login-card">
             <div class="login-badge">UCSD Student Access</div>
             <h1>Search and study your <span class="accent">UCSD lectures.</span></h1>
-            <p class="lede">Sign in with your verified @ucsd.edu Google account to access your synced Canvas courses, lecture transcripts, slides, and study tools.</p>
+            <p class="lede">Sign in to see your synced Canvas courses, lecture transcripts, slides, and study tools.</p>
             <div id="login-error" class="login-error" hidden></div>
             <a id="login-btn" class="login-cta" href="#">
               <svg class="google-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
@@ -47,8 +47,17 @@
               </svg>
               <span>Sign in with UCSD Google</span>
             </a>
+            <div class="login-or"><span>or with email</span></div>
+            <form id="password-form" class="password-form" novalidate>
+              <label id="name-row" hidden>Name <input id="pw-name" name="name" autocomplete="name" maxlength="100"></label>
+              <label>Email <input id="pw-email" name="email" type="email" autocomplete="email" required maxlength="254"></label>
+              <label>Password <input id="pw-password" name="password" type="password" autocomplete="current-password" required minlength="10" maxlength="256"></label>
+              <p id="pw-hint" class="pw-hint" hidden>At least 10 characters.</p>
+              <button id="pw-submit" class="login-submit" type="submit">Sign in</button>
+              <p class="pw-switch"><span id="pw-switch-text">New here?</span> <button id="pw-mode" class="link-btn" type="button">Create an account</button></p>
+            </form>
             <div class="login-footer">
-              <span>Restricted to @ucsd.edu accounts</span> · <button id="demo-btn" class="link-btn" type="button">Preview demo data</button>
+              <span>Google sign-in is for @ucsd.edu accounts</span> · <button id="demo-btn" class="link-btn" type="button">Preview demo data</button>
             </div>
           </div>
         </section>

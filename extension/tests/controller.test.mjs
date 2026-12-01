@@ -253,10 +253,10 @@ test("controller refuses to sync when unauthenticated and does not touch Canvas"
 
   const startRes = await controller.handle({ type: "SYNC" });
   assert.equal(startRes.ok, false);
-  assert.match(startRes.error, /Sign in with your @ucsd.edu Google account/);
+  assert.match(startRes.error, /Sign in to sync courses/);
   assert.equal(queriedTabs, false, "tabs should not be queried when unauthenticated");
 
   const startAllRes = await controller.handle({ type: "SYNC_ALL" });
   assert.equal(startAllRes.ok, false);
-  assert.match(startAllRes.error, /Sign in with your @ucsd.edu Google account/);
+  assert.match(startAllRes.error, /Sign in to sync courses/);
 });

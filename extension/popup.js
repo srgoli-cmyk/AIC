@@ -119,7 +119,7 @@ for (const [id, type] of [
   document.getElementById(id).addEventListener("click", async () => {
     if (!current.authToken) {
       status.hidden = false;
-      status.textContent = "Sign in with your @ucsd.edu Google account to sync courses.";
+      status.textContent = "Sign in to sync courses.";
       render();
       return;
     }
@@ -130,6 +130,9 @@ for (const [id, type] of [
     }
   });
 }
+
+// Email + password accounts sign in on the website; the page then signs the extension in too.
+document.getElementById("auth-email").href = `${BACKEND_URL}${WEB_PATH}`;
 
 const STORAGE_KEYS = ["syncState", "lastSync", AUTO_KEY, "authToken", "authUser", "authError"];
 

@@ -660,6 +660,41 @@ window.addEventListener("focus", refreshAuth);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") refreshAuth();
 });
+// Email + password sign-in. On success the page reloads, so start() picks up the new session and
+// pairs the extension the same way it does after Google sign-in.
+let creatingAccount = false;
+$("pw-mode")?.addEventListener("click", () => {
+  creatingAccount = !creatingAccount;
+  $("name-row").hidden = !creatingAccount;
+  $("pw-hint").hidden = !creatingAccount;
+  $("pw-password").autocomplete = creatingAccount ? "new-password" : "current-password";
+  $("pw-submit").textContent = creatingAccount ? "Create account" : "Sign in";
+  $("pw-switch-text").textContent = creatingAccount ? "Have an account?" : "New here?";
+  $("pw-mode").textContent = creatingAccount ? "Sign in" : "Create an account";
+  $("login-error").hidden = true;
+});
+$("password-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const email = $("pw-email").value.trim();
+  const password = $("pw-password").value;
+  const errorBox = $("login-error");
+  const fail = (text) => {
+    errorBox.textContent = text;
+    errorBox.hidden = false;
+  };
+  if (!email || !password) return fail("Enter your email and password.");
+  if (creatingAccount && password.length < 10) return fail("Use at least 10 characters for the password.");
+  const button = $("pw-submit");
+  button.disabled = true;
+  try {
+    if (creatingAccount) await api.passwordSignup(email, password, $("pw-name").value.trim());
+    else await api.passwordLogin(email, password);
+    location.replace(`${location.pathname}${location.search}`);
+  } catch (err) {
+    fail(err.message);
+    button.disabled = false;
+  }
+});
 $("demo-btn")?.addEventListener("click", () => {
   api.useDemo();
   const p = new URLSearchParams(location.search);
