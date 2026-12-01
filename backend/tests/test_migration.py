@@ -50,8 +50,11 @@ EXPECTED_KEYS = {
 }
 
 
-def _vec(i: int) -> str:
-    v = [0.0] * DIM
+NEW_DIM = 1536  # halfvec(1536), see the conversion block in init.sql
+
+
+def _vec(i: int, dim: int = DIM) -> str:
+    v = [0.0] * dim
     v[i] = 1.0
     return "[" + ",".join(str(x) for x in v) + "]"
 
@@ -201,19 +204,15 @@ def test_migrates_main_schema_keeping_every_row(scratch_factory, monkeypatch):
     s.run_sql(NEW_SCHEMA)
     s.run_sql(NEW_SCHEMA)  # a second startup must change nothing and not fail
 
-    # Rows survive, all belong to the local student, and embeddings are intact.
+    # Rows survive and all belong to the local student. The old 384-d embeddings are discarded
+    # (see test_old_vectors_become_halfvec_1536_null_with_a_rebuilt_index).
     assert {t: s.count(t) for t in TABLES} == before
     with s.engine.connect() as conn:
         for t in TABLES:
             owners = conn.execute(text(f"SELECT DISTINCT user_id FROM {t}")).all()  # noqa: S608
             assert owners == [("usr_local",)], t
         embedded = conn.execute(text("SELECT count(*) FROM chunks WHERE embedding IS NOT NULL"))
-        assert embedded.scalar() == 4
-        nearest = conn.execute(
-            text("SELECT text FROM chunks ORDER BY embedding <=> CAST(:v AS vector) LIMIT 1"),
-            {"v": _vec(2)},
-        ).scalar()
-        assert nearest == "chunk 2"
+        assert embedded.scalar() == 0
         indexes = dict(
             conn.execute(
                 text(
@@ -236,10 +235,17 @@ def test_migrates_main_schema_keeping_every_row(scratch_factory, monkeypatch):
     assert sorted(c.course_id for c in courses) == ["canvas-1", "canvas-2"]
     detail = db.get_course("canvas-1", user_id="usr_local")
     assert detail is not None and len(detail.lectures) == 2
-    hits = db.search_chunks("canvas-1", [1.0] + [0.0] * (DIM - 1), 5, user_id="usr_local")
-    assert [h.text for h in hits][0] == "chunk 0"
-    assert {h.entry_id for h in hits} == {"e1", "e2"}  # nothing from canvas-2
-    assert db.search_chunks("canvas-1", [1.0] + [0.0] * (DIM - 1), 5, user_id="usr_other") == []
+    # Chunks without a vector are not searched (until the backfill embeds them).
+    query = [1.0] + [0.0] * (NEW_DIM - 1)
+    assert db.search_chunks("canvas-1", query, 5, user_id="usr_local") == []
+    with s.engine.begin() as conn:
+        conn.execute(
+            text("UPDATE chunks SET embedding = CAST(:v AS halfvec) WHERE text = 'chunk 0'"),
+            {"v": _vec(0, NEW_DIM)},
+        )
+    hits = db.search_chunks("canvas-1", query, 5, user_id="usr_local")
+    assert [h.text for h in hits] == ["chunk 0"]
+    assert db.search_chunks("canvas-1", query, 5, user_id="usr_other") == []
 
 
 def test_cascade_delete_uses_the_new_keys(scratch_factory):
@@ -409,3 +415,85 @@ def test_init_sql_on_an_empty_database_twice(scratch_factory):
     with s.engine.connect() as conn:
         seeded = conn.execute(text("SELECT count(*) FROM users WHERE id = 'usr_local'")).scalar()
     assert seeded == 1
+    assert _embedding_types(s) == {"chunks": "halfvec(1536)", "doc_chunks": "halfvec(1536)"}
+    assert set(_vector_indexes(s)) == {"chunks_embedding_idx", "doc_chunks_embedding_idx"}
+
+
+def _embedding_types(s: Scratch) -> dict[str, str]:
+    with s.engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT c.relname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
+                "JOIN pg_class c ON c.oid = a.attrelid "
+                "WHERE a.attname = 'embedding' AND c.relname IN ('chunks', 'doc_chunks') "
+                "AND c.relnamespace = current_schema()::regnamespace"
+            )
+        )
+        return dict(rows.all())
+
+
+def _vector_indexes(s: Scratch) -> dict[str, str]:
+    """index name -> definition, for the two HNSW embedding indexes."""
+    with s.engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT indexname, indexdef FROM pg_indexes WHERE indexname LIKE '%embedding_idx'")
+        )
+        return dict(rows.all())
+
+
+def test_old_vectors_become_halfvec_1536_null_with_a_rebuilt_index(scratch_factory):
+    """A database holding vector(384) data: both columns turn into halfvec(1536), every value is
+    NULL (old vectors cannot be compared with the new model's), rows and text stay, the HNSW index
+    exists with halfvec_cosine_ops, and every course is marked not indexed."""
+    s = scratch_factory("aic_migration_halfvec_test")
+    s.run_sql(MAIN_SCHEMA)
+    _insert_old_data(s)
+    s.run_sql("UPDATE courses SET indexed = true")
+    assert _embedding_types(s) == {"chunks": "vector(384)", "doc_chunks": "vector(384)"}
+
+    s.run_sql(NEW_SCHEMA)
+
+    assert _embedding_types(s) == {"chunks": "halfvec(1536)", "doc_chunks": "halfvec(1536)"}
+    with s.engine.connect() as conn:
+        for table in ("chunks", "doc_chunks"):
+            rows = conn.execute(text(f"SELECT count(*) FROM {table}")).scalar()  # noqa: S608
+            embedded = conn.execute(
+                text(f"SELECT count(*) FROM {table} WHERE embedding IS NOT NULL")  # noqa: S608
+            ).scalar()
+            assert rows > 0 and embedded == 0, table
+        texts = conn.execute(text("SELECT text FROM chunks ORDER BY id")).scalars().all()
+        assert texts == ["chunk 0", "chunk 1", "chunk 2", "chunk 3"]
+        assert conn.execute(text("SELECT count(*) FROM courses WHERE indexed")).scalar() == 0
+    indexes = _vector_indexes(s)
+    assert set(indexes) == {"chunks_embedding_idx", "doc_chunks_embedding_idx"}
+    assert all("hnsw" in d and "halfvec_cosine_ops" in d for d in indexes.values()), indexes
+
+
+def test_halfvec_conversion_is_a_no_op_the_second_time(scratch_factory):
+    s = scratch_factory("aic_migration_halfvec_twice_test")
+    s.run_sql(MAIN_SCHEMA)
+    _insert_old_data(s)
+    s.run_sql(NEW_SCHEMA)
+    # New data arrives after the first run (what the backfill and ingestion write).
+    with s.engine.begin() as conn:
+        conn.execute(
+            text("UPDATE chunks SET embedding = CAST(:v AS halfvec) WHERE id = 1"),
+            {"v": _vec(0, NEW_DIM)},
+        )
+        conn.execute(text("UPDATE courses SET indexed = true"))
+    with s.engine.connect() as conn:
+        index_oid = conn.execute(text("SELECT 'chunks_embedding_idx'::regclass::oid")).scalar()
+
+    s.run_sql(NEW_SCHEMA)
+
+    with s.engine.connect() as conn:
+        assert (
+            conn.execute(text("SELECT count(*) FROM chunks WHERE embedding IS NOT NULL")).scalar()
+            == 1
+        )
+        assert conn.execute(text("SELECT count(*) FROM courses WHERE indexed")).scalar() == 2
+        # The index was not dropped and rebuilt.
+        assert (
+            conn.execute(text("SELECT 'chunks_embedding_idx'::regclass::oid")).scalar() == index_oid
+        )
+    assert _embedding_types(s) == {"chunks": "halfvec(1536)", "doc_chunks": "halfvec(1536)"}

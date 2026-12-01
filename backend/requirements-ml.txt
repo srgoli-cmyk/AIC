@@ -1,3 +1,0 @@
-# heavy deps, needed from step 3 (embeddings). Kept separate so tests stay fast.
--r requirements.txt
-sentence-transformers==6.2.0

@@ -55,7 +55,7 @@ curl -fsS -X POST "$BASE/sync" "${AUTH[@]}" -H 'Content-Type: application/json' 
 echo "== courses"
 curl -fsS "${AUTH[@]}" "$BASE/courses"; echo
 
-echo "== wait for indexing (first run loads the embedding model)"
+echo "== wait for indexing (embeddings come from OpenRouter)"
 indexed=""
 for _ in $(seq 1 120); do
   if curl -fsS "${AUTH[@]}" "$BASE/courses" | grep -q '"course_id":"'"$COURSE"'"[^}]*"indexed":true'; then

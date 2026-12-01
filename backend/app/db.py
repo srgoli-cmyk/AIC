@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from pgvector.sqlalchemy import Vector
+from pgvector.sqlalchemy import HALFVEC
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -61,7 +61,8 @@ from .titles import parse_title
 log = logging.getLogger("aic")
 
 INIT_SQL = Path(__file__).resolve().parents[1] / "db" / "init.sql"
-EMBEDDING_DIM = settings.embedding_dim  # single source; init.sql has vector(384), change together
+# init.sql has halfvec(1536) (half precision keeps the database small); change together.
+EMBEDDING_DIM = settings.embedding_dim
 
 # Schema apply is serialized across processes with an advisory lock, and gives up on a table lock
 # instead of hanging behind another transaction (e.g. a long query on `chunks`).
@@ -190,7 +191,7 @@ class Chunk(Base):
     start_sec: Mapped[float] = mapped_column(Float)
     end_sec: Mapped[float] = mapped_column(Float)
     text: Mapped[str] = mapped_column(Text)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
+    embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(EMBEDDING_DIM))
 
 
 class Document(Base):
@@ -252,7 +253,7 @@ class DocChunk(Base):
     doc_id: Mapped[str] = mapped_column(Text)
     page: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
+    embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(EMBEDDING_DIM))
 
 
 def apply_schema() -> None:
@@ -296,21 +297,34 @@ def ensure_schema() -> None:
 
 
 def _hash_prefix() -> str:
-    # Read at call time, so a changed version or model makes every stored lecture due.
-    return f"{chunking.CHUNKER_VERSION}\n{settings.embedding_model}\n"
+    # Read at call time, so a changed version, model or dimension makes every stored lecture due.
+    return f"{chunking.CHUNKER_VERSION}\n{settings.embedding_model}\n{settings.embedding_dim}\n"
+
+
+# The prefix used before embeddings moved to OpenRouter (version, local model, no dimension). See
+# adopt_legacy_hashes.
+LEGACY_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+
+
+def _legacy_hash_prefix() -> str:
+    return f"{chunking.CHUNKER_VERSION}\n{LEGACY_EMBEDDING_MODEL}\n"
 
 
 def captions_hash(captions: str) -> str:
-    """sha256 (hex) of UTF-8 `version \\n model \\n captions`: what the chunks depend on."""
+    """sha256 (hex) of UTF-8 `version \\n model \\n dim \\n captions`: what the chunks depend on."""
     return hashlib.sha256((_hash_prefix() + captions).encode("utf-8")).hexdigest()
 
 
-def _current_hash():
+def _hash_of(prefix: str):
     """The same hash computed by Postgres, so "which lectures are due" is one query."""
-    prefix = cast(literal(_hash_prefix()), Text)
+    prefix_sql = cast(literal(prefix), Text)
     return func.encode(
-        func.sha256(func.convert_to(prefix.op("||")(Lecture.captions_srt), "UTF8")), "hex"
+        func.sha256(func.convert_to(prefix_sql.op("||")(Lecture.captions_srt), "UTF8")), "hex"
     )
+
+
+def _current_hash():
+    return _hash_of(_hash_prefix())
 
 
 def _is_due():
@@ -1209,11 +1223,105 @@ def doc_chunks_without_embedding(doc_id: str, limit: int, *, user_id: str) -> li
 
 
 def set_doc_embeddings(rows: list[tuple[int, list[float]]]) -> None:
+    """Store vectors for document chunks: one transaction, one batched UPDATE by primary key."""
+    if not rows:
+        return
     with Session(engine) as session, session.begin():
-        for chunk_id, vector in rows:
-            session.execute(
-                update(DocChunk).where(DocChunk.id == chunk_id).values(embedding=vector)
+        session.execute(update(DocChunk), [{"id": i, "embedding": v} for i, v in rows])
+
+
+# --- backfill: embeddings that are NULL (after the move to halfvec(1536)) ---
+
+
+def _backfill_model(kind: str):
+    if kind == "chunks":
+        return Chunk
+    if kind == "doc_chunks":
+        return DocChunk
+    raise ValueError(kind)
+
+
+def courses_to_backfill() -> list[tuple[str, str]]:
+    """(user_id, course_id) of every course, for any student, that has a chunk or document chunk
+    without an embedding, or a lecture still carrying the pre-OpenRouter hash. Sorted."""
+    ensure_schema()
+    legacy_lecture = Lecture.chunked_hash == _hash_of(_legacy_hash_prefix())
+    queries = [
+        select(Lecture.user_id, Lecture.course_id)
+        .join(Chunk, and_(Chunk.user_id == Lecture.user_id, Chunk.entry_id == Lecture.entry_id))
+        .where(Chunk.embedding.is_(None)),
+        select(Document.user_id, Document.course_id)
+        .join(
+            DocChunk,
+            and_(DocChunk.user_id == Document.user_id, DocChunk.doc_id == Document.doc_id),
+        )
+        .where(DocChunk.embedding.is_(None)),
+        select(Lecture.user_id, Lecture.course_id).where(legacy_lecture),
+    ]
+    found: set[tuple[str, str]] = set()
+    with Session(engine) as session:
+        for stmt in queries:
+            found.update((r[0], r[1]) for r in session.execute(stmt.distinct()).all())
+    return sorted(found)
+
+
+def rows_without_embedding(
+    kind: str, course_id: str, after_id: int, limit: int, *, user_id: str
+) -> list[tuple[int, str]]:
+    """(id, text) of up to `limit` chunks ("chunks") or document chunks ("doc_chunks") of one
+    course with no embedding and an id above `after_id`, in id order."""
+    model = _backfill_model(kind)
+    if model is Chunk:
+        owner = (Lecture, Lecture.entry_id == Chunk.entry_id)
+        in_course = Lecture.course_id == course_id
+    else:
+        owner = (Document, Document.doc_id == DocChunk.doc_id)
+        in_course = Document.course_id == course_id
+    stmt = (
+        select(model.id, model.text)
+        .join(owner[0], and_(owner[0].user_id == model.user_id, owner[1]))
+        .where(model.user_id == user_id, in_course, model.embedding.is_(None), model.id > after_id)
+        .order_by(model.id)
+        .limit(limit)
+    )
+    with Session(engine) as session:
+        return [(r[0], r[1]) for r in session.execute(stmt).all()]
+
+
+def set_embeddings(kind: str, rows: list[tuple[int, list[float]]]) -> None:
+    """Store vectors for chunks or document chunks by id: one transaction, one batched UPDATE. A
+    row deleted meanwhile (a re-sync replaced it) is simply not updated."""
+    if not rows:
+        return
+    model = _backfill_model(kind)
+    with Session(engine) as session, session.begin():
+        session.execute(update(model), [{"id": i, "embedding": v} for i, v in rows])
+
+
+def adopt_legacy_hashes(course_id: str, *, user_id: str) -> int:
+    """Before the move to OpenRouter embeddings, a lecture's hash was sha256(version, local model,
+    captions); it now also holds the model and the dimension, so every old lecture looks due. Its
+    chunks (same text, same chunker) only lacked vectors. Once none of a lecture's chunks lacks
+    one, give the lecture its current hash so it is not embedded a second time by the next sync.
+    A lecture whose captions or chunker version changed has a different old hash and stays due.
+    Returns the number of lectures adopted."""
+    ensure_schema()
+    missing = exists().where(
+        Chunk.user_id == Lecture.user_id,
+        Chunk.entry_id == Lecture.entry_id,
+        Chunk.embedding.is_(None),
+    )
+    with Session(engine) as session, session.begin():
+        return session.execute(
+            update(Lecture)
+            .where(
+                Lecture.user_id == user_id,
+                Lecture.course_id == course_id,
+                Lecture.chunked_hash == _hash_of(_legacy_hash_prefix()),
+                ~missing,
             )
+            .values(chunked_hash=_current_hash())
+        ).rowcount
 
 
 def search_doc_chunks(

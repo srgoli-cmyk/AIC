@@ -3,6 +3,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -43,6 +44,50 @@ def env_int(name: str, default: int, low: int, high: int | None = None) -> int:
         return default
     value = max(low, value)
     return value if high is None else min(high, value)
+
+
+# The size of the embedding columns in db/init.sql: halfvec(1536). EMBEDDING_DIM must equal it.
+SCHEMA_EMBEDDING_DIM = 1536
+DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+# Plain http is accepted only for these hosts (a local stub server for load tests).
+_HTTP_OK_HOSTS = ("localhost", "127.0.0.1")
+
+
+def parse_openrouter_base_url(value: str | None) -> str:
+    """The OpenRouter API base URL (no trailing slash), from OPENROUTER_BASE_URL. The API key is
+    sent to this address, so only https is accepted, or http to localhost / 127.0.0.1. Anything
+    else (another scheme, http to a remote host, no host, a query or fragment) is ignored with a
+    warning that names the setting only, never the value. Unset or empty is the default."""
+    if value is None or not value.strip():
+        return DEFAULT_OPENROUTER_BASE_URL
+    cleaned = value.strip().rstrip("/")
+    try:
+        parts = urlsplit(cleaned)
+        host = parts.hostname  # the real host: "http://localhost@evil.test" gives evil.test
+        usable = bool(host) and not parts.query and not parts.fragment and not parts.username
+        usable = usable and (
+            parts.scheme == "https" or (parts.scheme == "http" and host in _HTTP_OK_HOSTS)
+        )
+        parts.port  # noqa: B018 (raises ValueError for a bad port)
+    except ValueError:
+        usable = False
+    if not usable:
+        _warn("OPENROUTER_BASE_URL")
+        return DEFAULT_OPENROUTER_BASE_URL
+    return cleaned
+
+
+def env_float(name: str, default: float, low: float) -> float:
+    """A float of at least `low`. Unset, empty or not a number is the default."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        _warn(name)
+        return default
+    return max(low, value) if value == value else default  # NaN is not a number here
 
 
 @dataclass(frozen=True)
@@ -93,8 +138,17 @@ class Settings:
     # Optional proxy for reading YouTube (http://user:pass@host:port). YouTube often refuses
     # caption requests from cloud servers; a residential proxy gets around that. Empty: direct.
     youtube_proxy_url: str = field(default=os.getenv("YOUTUBE_PROXY_URL", ""), repr=False)
-    embedding_model: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
-    embedding_dim: int = int(os.getenv("EMBEDDING_DIM", "384"))
+    # Where every OpenRouter call goes (chat and embeddings). Override only to point a load test
+    # at a local stub; see openrouter_base_url for what is accepted.
+    openrouter_base_url: str = parse_openrouter_base_url(os.getenv("OPENROUTER_BASE_URL"))
+    # Embeddings come from OpenRouter. The dimension must equal SCHEMA_EMBEDDING_DIM (the column
+    # size in db/init.sql); a different value makes embeddings unavailable, with one log line.
+    embedding_model: str = (
+        os.getenv("EMBEDDING_MODEL", "").strip() or "openai/text-embedding-3-small"
+    )
+    embedding_dim: int = env_int("EMBEDDING_DIM", SCHEMA_EMBEDDING_DIM, 1)
+    # USD per million tokens, used for the cost log line when the API reports no cost.
+    embedding_price_per_mtok: float = env_float("EMBEDDING_PRICE_PER_MTOK", 0.02, 0.0)
     # The browser extensions allowed to call us cross-origin (CORS), by Chrome id (32 letters
     # a-p), comma separated: the team build and the Chrome Web Store build. The default is the
     # stable id that the manifest key gives. CORS_ORIGIN_REGEX is gone: a regex could be widened

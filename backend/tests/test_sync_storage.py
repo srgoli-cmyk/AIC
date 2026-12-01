@@ -156,7 +156,7 @@ def test_lecture_of_another_course_is_left_untouched_and_counted(caplog):
     assert _query("SELECT * FROM lectures ORDER BY entry_id") == before
     assert body["lectures_received"] == 1
     assert body["lectures_skipped_other_course"] == 1
-    warnings = [r.getMessage() for r in caplog.records if r.name == "aic"]
+    warnings = [r.getMessage() for r in caplog.records if r.name == "aic" and r.levelno >= 30]
     assert warnings == [
         f"lecture {entry} belongs to course {CID}; sync of course canvas-99999 skipped it"
     ]

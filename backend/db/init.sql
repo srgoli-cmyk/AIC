@@ -102,7 +102,9 @@ CREATE TABLE IF NOT EXISTS files (
     FOREIGN KEY (user_id, course_id) REFERENCES courses(user_id, course_id) ON DELETE CASCADE
 );
 
--- 384 = BAAI/bge-small-en-v1.5. Change together with EMBEDDING_DIM.
+-- 1536 = openai/text-embedding-3-small through OpenRouter, stored as halfvec (16-bit floats) to
+-- keep the database small. Change together with EMBEDDING_DIM (and see the conversion block
+-- near the end, which moves databases that still hold vector(384)).
 CREATE TABLE IF NOT EXISTS chunks (
     id         BIGSERIAL PRIMARY KEY,
     user_id    TEXT NOT NULL DEFAULT 'usr_local',
@@ -110,13 +112,14 @@ CREATE TABLE IF NOT EXISTS chunks (
     start_sec  REAL NOT NULL,
     end_sec    REAL NOT NULL,
     text       TEXT NOT NULL,
-    embedding  vector(384),
+    embedding  halfvec(1536),
     FOREIGN KEY (user_id, entry_id) REFERENCES lectures(user_id, entry_id) ON DELETE CASCADE
 );
 
--- (The (user_id, ...) b-tree indexes are created at the end, after the migration below, because on
--- an older database the user_id column does not exist yet when the tables are declared.)
-CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops);
+-- (The (user_id, ...) b-tree indexes and the HNSW vector indexes are created at the end, after
+-- the migration below: on an older database the user_id column does not exist yet when the tables
+-- are declared, and the embedding column may still be vector(384), which an HNSW index with
+-- halfvec_cosine_ops cannot be built on.)
 
 -- Course documents (slides and notes as PDF or PowerPoint) and their search chunks. `source` is
 -- "canvas" (a Canvas file) or "web" (found on the course's own website). `version` is whatever
@@ -143,11 +146,9 @@ CREATE TABLE IF NOT EXISTS doc_chunks (
     doc_id     TEXT NOT NULL,
     page       INTEGER NOT NULL,
     text       TEXT NOT NULL,
-    embedding  vector(384),
+    embedding  halfvec(1536),
     FOREIGN KEY (user_id, doc_id) REFERENCES documents(user_id, doc_id) ON DELETE CASCADE
 );
-
-CREATE INDEX IF NOT EXISTS doc_chunks_embedding_idx ON doc_chunks USING hnsw (embedding vector_cosine_ops);
 
 -- The course's own website, once a search matched it or the student picked it, and how its
 -- last sync went. Its material is stored as documents with source "web".
@@ -351,6 +352,44 @@ BEGIN
     END LOOP;
 END
 $$;
+
+-- Step 4: embeddings moved from the local model (vector(384)) to OpenRouter's
+-- text-embedding-3-small (halfvec(1536)). Vectors of different models cannot be compared, so the
+-- old values are discarded (USING NULL), not converted: the rows and their text stay, and the
+-- backfill job (app/backfill.py) embeds them again in the background. Until then those chunks
+-- are not searched, and every course is marked not indexed. The HNSW index depends on the column
+-- type, so it is dropped first and rebuilt below. A column that is already halfvec(1536) is not
+-- touched, so this does nothing on a fresh or already converted database.
+DO $$
+DECLARE
+    r record;
+    converted boolean := false;
+BEGIN
+    FOR r IN
+        SELECT * FROM (VALUES
+            ('chunks', 'chunks_embedding_idx'),
+            ('doc_chunks', 'doc_chunks_embedding_idx')
+        ) AS t(tbl, idx)
+    LOOP
+        IF (
+            SELECT format_type(a.atttypid, a.atttypmod)
+            FROM pg_attribute a
+            WHERE a.attrelid = r.tbl::regclass AND a.attname = 'embedding' AND NOT a.attisdropped
+        ) IS DISTINCT FROM 'halfvec(1536)' THEN
+            EXECUTE 'DROP INDEX IF EXISTS ' || quote_ident(r.idx);
+            EXECUTE 'ALTER TABLE ' || quote_ident(r.tbl)
+                || ' ALTER COLUMN embedding TYPE halfvec(1536) USING NULL';
+            converted := true;
+        END IF;
+    END LOOP;
+    IF converted THEN
+        UPDATE courses SET indexed = false;
+    END IF;
+END
+$$;
+
+CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON chunks USING hnsw (embedding halfvec_cosine_ops);
+CREATE INDEX IF NOT EXISTS doc_chunks_embedding_idx ON doc_chunks USING hnsw (embedding halfvec_cosine_ops);
 
 CREATE INDEX IF NOT EXISTS chunks_entry_idx ON chunks(user_id, entry_id);
 CREATE INDEX IF NOT EXISTS documents_course_idx ON documents(user_id, course_id);

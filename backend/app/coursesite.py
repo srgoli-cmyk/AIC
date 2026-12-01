@@ -30,7 +30,7 @@ from .config import settings
 
 log = logging.getLogger("aic")
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_URL = settings.openrouter_base_url + "/chat/completions"  # see answer.OPENROUTER_URL
 SEARCH_TIMEOUT_SEC = 60.0
 FETCH_TIMEOUT_SEC = 15.0
 MAX_PAGE_BYTES = 2_000_000
