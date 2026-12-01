@@ -360,6 +360,11 @@ $$;
 -- are not searched, and every course is marked not indexed. The HNSW index depends on the column
 -- type, so it is dropped first and rebuilt below. A column that is already halfvec(1536) is not
 -- touched, so this does nothing on a fresh or already converted database.
+-- No parallel workers for the HNSW builds below: they reserve maintenance_work_mem (128MB) as shared
+-- memory, and Docker's /dev/shm is only 64MB ("could not resize shared memory segment"). One vCPU
+-- anyway. SET LOCAL lasts for the schema transaction; outside a transaction it only warns.
+SET LOCAL max_parallel_maintenance_workers = 0;
+
 DO $$
 DECLARE
     r record;
