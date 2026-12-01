@@ -7,9 +7,9 @@ account. A web page then answers questions about the course and cites the exact
 lecture minute or slide page, and turns any lecture into a lesson, flashcards or
 practice problems.
 
-**Status:** live at [ailecture.app](https://ailecture.app) for the team. Sign-in
-is UCSD Google only (`@ucsd.edu`), and while the Google client is in testing only
-listed test users can sign in. The extension is loaded unpacked from a team
+**Status:** live at [ailecture.app](https://ailecture.app). Sign in with UCSD
+Google (`@ucsd.edu`; while the Google client is in testing only its listed test
+users can) or with any email and a password. The extension is loaded unpacked from a team
 build; the Chrome Web Store listing is waiting on a faster server. Anyone can
 also run the whole stack on their own computer, see [docs/SETUP.md](docs/SETUP.md).
 
@@ -19,9 +19,10 @@ Project board: https://miro.com/app/board/uXjVETB4KbI=/
 
 1. **Install the extension.** Load the team build unpacked (`chrome://extensions`,
    **Developer mode**, **Load unpacked**). Its id is `gdgflcpoijokbdnckcojphfoinhkbbmd`.
-2. **Sign in.** Click the extension and **Sign in** with your UCSD Google account.
-   Signing in on [ailecture.app/app/](https://ailecture.app/app/) signs the
-   extension in too, and signing out of one signs out of both.
+2. **Sign in.** On [ailecture.app/app/](https://ailecture.app/app/), use **Sign in
+   with UCSD Google** or create an account with your email and a password. Signing
+   in on the site signs the extension in too, and signing out of one signs out of
+   both. The extension's own **Sign in** button uses UCSD Google.
 3. **Sync your classes.** Log in to canvas.ucsd.edu, click the extension, then
    **Sync all my classes**. It goes through every active Canvas course: the
    recordings in its Media Gallery, then its PDF and PowerPoint files. A course
@@ -145,7 +146,10 @@ backend. There is no CI yet, so run `make check` before every pull request.
   and has to be retried later.
 - Answers and lessons are written by a language model. They cite their sources,
   but the wording can still be wrong, so check the cited moment.
-- English only, and UCSD only: sign-in, Canvas and Kaltura are all UCSD's.
+- English only, and UCSD only: Canvas and Kaltura are UCSD's. Email accounts
+  can sign in, but there is nothing to sync without a UCSD Canvas login.
+- Email addresses for password accounts are not verified, and there is no
+  password reset yet.
 
 ## Contributing
 

@@ -88,7 +88,8 @@ One OAuth client serves the whole team. Whoever looks after it:
 | `SESSION_SECRET` | Signs the sign-in state; at least 32 random characters (`openssl rand -base64 48`) |
 | `SESSION_TTL_DAYS`, `EXTENSION_TOKEN_TTL_DAYS` | How long a web sign-in and an extension token last (default `30` and `90`) |
 | `COOKIE_SECURE` | `true` on HTTPS so the session cookie is only sent over HTTPS |
-| `ALLOWED_EMAIL_DOMAIN` | The only email domain that can sign in (default `ucsd.edu`) |
+| `ALLOWED_EMAIL_DOMAIN` | The only email domain that can sign in with Google (default `ucsd.edu`) |
+| `PASSWORD_SIGNUP` | `false` turns off new email + password accounts; existing ones still sign in (default `true`) |
 | `EXTENSION_ID` | Comma-separated extension ids allowed to call the backend from their own origin (default `gdgflcpoijokbdnckcojphfoinhkbbmd`, the id the manifest key gives). Add the Web Store id here once it exists |
 | `ALLOWED_HOSTS` | Host names the backend answers to (default `localhost,127.0.0.1`); any other `Host` gets 400 |
 | `DATABASE_URL` | Postgres connection (default `postgresql://aic:aic@localhost:5432/aic`, the one `docker-compose.yml` starts) |
