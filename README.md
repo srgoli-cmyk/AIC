@@ -1,130 +1,166 @@
 # AI Lecture Search
 
-A Chrome extension copies your UCSD lecture captions and slides from Canvas into a database on
-your own computer. A web page then answers questions about the course, citing the lecture minute
-or slide page, and turns any lecture into a lesson, flashcards or practice
-problems.
+AI Lecture Search turns a UCSD student's lectures into something they can ask
+questions about. A Chrome extension copies the captions from each class's Canvas
+recordings, plus the course's PDF and PowerPoint slides, into the student's own
+account. A web page then answers questions about the course and cites the exact
+lecture minute or slide page, and turns any lecture into a lesson, flashcards or
+practice problems.
+
+**Status:** live at [ailecture.app](https://ailecture.app). Sign in with UCSD
+Google (`@ucsd.edu`; while the Google client is in testing only its listed test
+users can) or with any email and a password. The extension is loaded unpacked from a team
+build; the Chrome Web Store listing is waiting on a faster server. Anyone can
+also run the whole stack on their own computer, see [docs/SETUP.md](docs/SETUP.md).
 
 Project board: https://miro.com/app/board/uXjVETB4KbI=/
 
-## How it fits together
+## Using it
+
+1. **Install the extension.** Load the team build unpacked (`chrome://extensions`,
+   **Developer mode**, **Load unpacked**). Its id is `gdgflcpoijokbdnckcojphfoinhkbbmd`.
+2. **Sign in.** On [ailecture.app/app/](https://ailecture.app/app/), use **Sign in
+   with UCSD Google** or create an account with your email and a password. Signing
+   in on the site signs the extension in too, and signing out of one signs out of
+   both. The extension's own **Sign in** button uses UCSD Google.
+3. **Sync your classes.** Log in to canvas.ucsd.edu, click the extension, then
+   **Sync all my classes**. It goes through every active Canvas course: the
+   recordings in its Media Gallery, then its PDF and PowerPoint files. A course
+   with only slides still gets them. **Sync this Canvas course** does only the
+   course open in the tab. **Keep updated** re-syncs a course once a day.
+4. **Ask.** Open the web page, pick a course and ask a question. The answer
+   streams in and cites lecture moments (click to play from that second) and
+   slide pages.
+5. **Study a lecture.** Pick a lecture and use **Teach me** (a lesson built from
+   the lecture with its own worked problems), **Flashcards** or **Practice**
+   (leveled problems with worked solutions).
+6. **Add more sources.** The course page can find the course's own website (for
+   example dsc10.com) and index its lectures and slides, and the **YouTube** tab
+   adds a video or a whole playlist as extra lectures.
+
+Each student sees only their own courses. Video is never stored, only captions
+and slide text.
+
+## How it works
 
 ```
-Chrome extension  --(captions, slide files)-->  backend (FastAPI, port 8000)  <--  web page (/app/)
-                                                       |
-                                                Postgres + pgvector (Docker)
+Chrome extension --(captions, slide files)--> backend (FastAPI) <-- web page (/app/)
+                                                    |
+                                     Postgres + pgvector, OpenRouter models
 ```
 
-| Folder | What is in it |
-|---|---|
-| `extension/` | Chrome extension (MV3). `popup.html` is the UI; `src/sync.js` syncs a course, `src/slides.js` sends Canvas PDFs and PowerPoints |
-| `backend/app/` | API. `main.py` routes, `db.py` database, `answer.py` questions, `study.py` Teach me / Flashcards / Practice, `slides.py` reads slide files, `slidematch.py` finds the slides for a lecture, `coursesite.py` finds a course's own website |
-| `backend/db/init.sql` | Database schema |
-| `web/` | Course page served at http://localhost:8000/app/ (plain JS, no build step) |
-| `web/site/` | Public homepage (`index.html`) and privacy policy (`privacy.html`) for Google OAuth verification |
-| `contracts/api.md` | The API contract between the extension, the page and the backend. Read it before changing an endpoint |
-| `deploy/` | Production Caddy reverse proxy configuration (`Caddyfile`) |
-| `DEPLOY.md` | Server deployment guide (Docker Compose, Ubuntu, Caddy HTTPS) |
-| `scripts/` | `start.sh`, `check_all.sh`, `smoke.sh`, `backup.sh`, `build_extension_prod.py` |
+1. **Sync:** the extension reads the Canvas Media Gallery and asks Kaltura for
+   each recording's captions, then downloads the course's PDF and PowerPoint
+   files. It posts them to the backend with the student's sign-in token.
+2. **Captions:** `chunking.py` cuts the captions into 45 to 60 second stretches
+   on cue boundaries, so every stretch has a start time to cite.
+3. **Slides:** `slides.py` reads the text of each page. Scanned PDFs with almost
+   no text go through an OCR vision model, under daily page limits.
+4. **Search:** every chunk is embedded through OpenRouter and stored in pgvector.
+   A question pulls the closest lecture and slide chunks for that course,
+   dropping near-duplicates.
+5. **Answer:** a language model writes the answer from those chunks only, and
+   each citation is checked against a chunk that was actually retrieved before
+   it becomes a link.
+6. **Study tools:** `study.py` builds the lesson, flashcards and practice from
+   the whole lecture. `slidematch.py` finds the slides that go with the lecture,
+   and a reasoning model redoes the math in every problem before it is shown.
+7. **Extra sources:** `coursesite.py` searches for the course's website and only
+   accepts it when the course code, school, term and lecture dates match.
+   `youtube.py` reads YouTube captions for added videos.
 
-## Set it up
+The API between the extension, the page and the backend is in
+[contracts/api.md](contracts/api.md).
 
-You need macOS or Linux, Chrome, Docker Desktop, Python 3.11+, Node 20+ (tests only), an
-[OpenRouter API key](https://openrouter.ai/keys), a UCSD Google account, and the team's Google sign-in
-client ID and secret (ask the maintainer; they are shared privately and never go in the repo).
+## Models and why we picked them
 
-1. Clone and enter the repo:
-   ```bash
-   git clone https://github.com/srgoli-cmyk/AIC.git aic && cd aic
-   ```
-2. Copy the settings file and fill it in. Never commit `.env`.
-   ```bash
-   cp .env.example .env
-   openssl rand -base64 48   # paste the output into SESSION_SECRET
-   ```
-   Set `OPENROUTER_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET`.
-3. Start Docker Desktop, then install (the Python packages; search vectors come from OpenRouter, so no model is downloaded):
-   ```bash
-   make setup
-   ```
-4. Start the database and backend. Leave it running; Ctrl+C stops it and keeps your data.
-   ```bash
-   make start
-   ```
-5. Open http://localhost:8000/app/ and sign in with your UCSD Google account. Only verified
-   @ucsd.edu accounts can sign in, and each student sees only their own courses.
-6. Load the extension: open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**
-   and pick the repo's `extension/` folder. Its id is always `gdgflcpoijokbdnckcojphfoinhkbbmd`; if
-   an older copy with another id is loaded, remove it. Click the extension and **Sign in**.
-7. Log in to canvas.ucsd.edu, click the extension, then **Sync all my classes**. It goes through
-   every active Canvas course one at a time: recordings from its Media Gallery, then its PDF and
-   PowerPoint files (a course with only slides still gets them). **Sync this Canvas course** does
-   just the course open in the tab. Captions and slides are read in the background. **Keep updated** in
-   the popup re-syncs the course once a day.
-8. Open http://localhost:8000/app/, pick the course, and ask a question or pick a lecture and use
-   **Teach me**, **Flashcards** or **Practice**.
+All model calls go through OpenRouter, so each one is a setting
+(see [docs/SETUP.md](docs/SETUP.md#settings-env)).
 
-If the extension says it cannot reach the backend, `make start` is not running.
+| Step | Model (default) | Why |
+| --- | --- | --- |
+| Answers | `anthropic/claude-haiku-5.5`, reasoning off | Fast first token (about 0.8 s when streamed) and follows the citation rules |
+| Study tools | Same as answers, or `OPENROUTER_STUDY_MODEL` | Lessons need a whole lecture in one call. A stronger model can be set separately |
+| Math check | `openai/gpt-5.6-luna` | Smaller models got matrix math wrong in lesson problems. This one re-solves every problem and drops ones with more than one right answer |
+| Embeddings | `openai/text-embedding-3-small` (1536 dims) | Moved from a local model to an API so the server needs no model download |
+| OCR | `google/gemini-3.5-flash-lite`, then `google/gemini-3.5-flash` | Reads scanned answer keys and handwritten notes. The second model re-reads pages the first left empty or cut off |
 
-**Data from before sign-in existed.** If you synced courses before this version, they belong to a
-local account nobody can sign in as. Sign in once, stop `make start`, then run
-`make claim-local-data EMAIL=you@ucsd.edu` (add `DRY_RUN=1` first to see the counts). It moves
-everything to your account and refuses, changing nothing, if that account already has one of those
-courses.
+## Setup
 
-## Google sign-in (team client)
+Running the stack on your own computer, the Google sign-in client, every
+setting and the `make` commands are in [docs/SETUP.md](docs/SETUP.md). Putting it
+on a server is in [DEPLOY.md](DEPLOY.md).
 
-One OAuth client serves the whole team. Whoever looks after it:
-1. In Google Cloud Console, open **Google Auth Platform**. Under **Branding** set the app name and a
-   support email. Under **Audience** choose **External** and keep it in **Testing**, and add every
-   teammate's UCSD address under **Test users** (only listed users can sign in while testing).
-2. Under **Data Access** add the scopes `openid`, `email` and `profile`.
-3. Under **Clients** create a **Web application** client with the authorized JavaScript origin
-   `http://localhost:8000` and the redirect URI `http://localhost:8000/auth/google/callback`.
-4. Share the client ID and secret privately. Each person makes their own `SESSION_SECRET`.
+| I want to... | Go to |
+| --- | --- |
+| Run everything locally | [docs/SETUP.md](docs/SETUP.md#run-it-locally) |
+| Work on the backend or the page | [docs/SETUP.md](docs/SETUP.md#working-on-it) |
+| Build the extension for the team or the Web Store | [docs/SETUP.md](docs/SETUP.md#working-on-it) |
+| Deploy to a server | [DEPLOY.md](DEPLOY.md) |
 
-## Settings (`.env`)
+## Repository structure
 
-| Name | What it does |
-|---|---|
-| `OPENROUTER_API_KEY` | Required for answers and study tools |
-| `OPENROUTER_MODEL` | Writes answers (default `anthropic/claude-haiku-5.5`, with `OPENROUTER_REASONING=off`) |
-| `OPENROUTER_STUDY_MODEL` | Optional stronger model for the study tools |
-| `OPENROUTER_CHECK_MODEL` | Reasoning model that redoes the math in lessons and practice problems (default `openai/gpt-5.6-luna`) |
-| `OPENROUTER_REASONING`, `OPENROUTER_STUDY_REASONING`, `OPENROUTER_CHECK_REASONING` | Reasoning for the answer, study and check models: empty for the model's default, `off`, or `minimal` to `xhigh`. With the study model empty, the study tools follow `OPENROUTER_REASONING` |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The team's Google sign-in client. Without them, sign-in answers 503 |
-| `SESSION_SECRET` | Signs the sign-in state; at least 32 random characters (`openssl rand -base64 48`) |
-| `EXTENSION_ID` | The only extension allowed to call the backend from its own origin (default `gdgflcpoijokbdnckcojphfoinhkbbmd`, the id the manifest key gives) |
-| `ALLOWED_HOSTS` | Host names the backend answers to (default `localhost,127.0.0.1`); any other `Host` gets 400 |
-| `OPENROUTER_OCR_MODEL` | Vision model that reads scanned PDFs, page images to text and LaTeX (default `google/gemini-3.5-flash-lite`). Only used for Canvas PDFs that have almost no text. A page is read once per student: the same file again costs nothing |
-| `OPENROUTER_OCR_FALLBACK_MODEL` | Reads a page again when the OCR model's text is empty, cut off or garbled (default `google/gemini-3.5-flash`; empty: no fallback) |
-| `OPENROUTER_OCR_REASONING` | Reasoning for both OCR models (default `minimal`; Gemini 3.5 refuses `off`) |
-| `OCR_ENABLED` | `false` turns OCR off; pages read before stay readable (default `true`) |
-| `OCR_DPI` | Resolution scanned pages are sent at (default `150`) |
-| `OCR_PAGES_PER_COURSE_DAY`, `OCR_PAGES_PER_STUDENT_DAY` | Daily OCR limits (default `100` and `300`); pages over them are left unread and logged |
+```text
+.
+├── backend/
+│   ├── app/                 # FastAPI app: routes, auth, search, answers, study tools, slides, YouTube
+│   ├── db/init.sql          # Database schema
+│   └── tests/
+├── contracts/               # API contract and the sync payload schema
+├── deploy/Caddyfile         # Production reverse proxy with automatic HTTPS
+├── docs/SETUP.md            # Local setup, settings and commands
+├── extension/               # Chrome extension (MV3): popup, Canvas sync, sign-in
+│   └── tests/
+├── scripts/                 # start, checks, smoke test, backups, extension builds
+├── web/                     # Course page at /app/ (plain JS, no build step)
+│   ├── site/                # Public home and privacy pages
+│   └── tests/
+├── DEPLOY.md                # Server deployment guide
+├── docker-compose.yml       # Local database
+└── docker-compose.prod.yml  # Production stack
+```
 
-## Working on it
+## Docs
 
-| Command | What it does |
-|---|---|
-| `make check` | Lint and all tests (needs `make db`). Run before every commit |
-| `make dev` | Backend only, reloads on code changes (needs `make db`) |
-| `make db` / `make db-reset` | Start the database / wipe it |
-| `make web` | Page only at http://localhost:5173, with `?demo` fake data. It can't reach the backend from another port; use http://localhost:8000/app/ for real data |
-| `make smoke` | End-to-end test of a running backend with one real OpenRouter call. It signs in through `make dev-session` as `smoke-test@ucsd.edu` and deletes that account afterwards |
-| `make dev-session EMAIL=...` | Prints a short-lived sign-in token for an @ucsd.edu account, for local testing with curl. It writes straight to the database, so it needs the database access that already means full control; it is never reachable over HTTP |
-| `make claim-local-data EMAIL=...` | Once, after your first sign-in: moves data synced before sign-in existed to your account |
-| `make extension-prod DOMAIN=...` | Builds production Chrome Web Store zip (`dist/extension-prod.zip`) pointed at `https://$(DOMAIN)` |
-| `make extension-team DOMAIN=...` | Builds production zip (`dist/extension-team.zip`) preserving the dev key/id for teammates to load unpacked |
+| Doc | What it covers |
+| --- | --- |
+| [docs/SETUP.md](docs/SETUP.md) | Local setup, Google sign-in client, settings and commands |
+| [contracts/api.md](contracts/api.md) | Every endpoint and response shape. Read it before changing one |
+| [DEPLOY.md](DEPLOY.md) | Ubuntu server with Docker Compose, Caddy HTTPS and daily backups |
 
-## Production deployment
+## Testing
 
-To deploy the full stack to an Ubuntu server with automated HTTPS (Caddy) and PostgreSQL, see [DEPLOY.md](DEPLOY.md) and `.env.production.example`.
+`make check` runs the linter and every test: about 670 backend tests (pytest,
+needs the database from `make db`) and about 300 extension and page tests
+(Node). `make smoke` runs one real question end to end against a running
+backend. There is no CI yet, so run `make check` before every pull request.
 
-Rules:
-- Changes to `contracts/api.md`, `extension/manifest.json` or extension permissions need the
-  maintainer's approval.
-- Never store or log tokens, cookies, emails or `.env` contents. The sync rejects unknown fields for
-  this reason.
-- Every query and background job takes the signed-in student's id explicitly; there is no default.
-- Keep tests next to the code they cover: `backend/tests/`, `extension/tests/`, `web/tests/`.
+## Limitations
+
+- Captions come from Kaltura's automatic captions, so a misheard word in class
+  is misheard in the answer too. Recordings with no captions yet stay pending
+  until the next sync.
+- Some courses close their Canvas Files page (DSC 10 does), so their slides only
+  come in through the course website.
+- YouTube limits caption reads per IP address. A large playlist can stop partway
+  and has to be retried later.
+- Answers and lessons are written by a language model. They cite their sources,
+  but the wording can still be wrong, so check the cited moment.
+- English only, and UCSD only: Canvas and Kaltura are UCSD's. Email accounts
+  can sign in, but there is nothing to sync without a UCSD Canvas login.
+- Email addresses for password accounts are not verified, and there is no
+  password reset yet.
+
+## Contributing
+
+Work on your own branch and open a pull request into `main`. Changes to
+`contracts/api.md`, `extension/manifest.json` or extension permissions need the
+maintainer's approval.
+
+- Never commit `.env`, course content (captions, slides, sync payloads) or
+  tokens. Never log tokens, cookies, emails or `.env` contents; the sync rejects
+  unknown fields for this reason.
+- Every query and background job takes the signed-in student's id explicitly.
+  There is no default student.
+- Keep tests next to the code they cover: `backend/tests/`, `extension/tests/`,
+  `web/tests/`.
