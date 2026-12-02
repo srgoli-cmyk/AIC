@@ -1032,3 +1032,113 @@ def test_chunks_without_an_embedding_are_ignored(llm):
         )
     _ask(QUESTION, course=cid)
     assert "WITH-VECTOR" in llm.user_prompt and "NO-VECTOR" not in llm.user_prompt
+
+
+# --- lectures a question names by number or date ---
+
+
+@pytest.mark.parametrize(
+    "question, numbers, days, latest",
+    [
+        ("Summarize Lecture 28.", {28}, set(), False),
+        ("What was covered in the most recent lecture, on Dec 2?", set(), {(12, 2)}, True),
+        ("compare lectures 27 and 28", {27, 28}, set(), False),
+        ("what did lec 3-5 cover", {3, 4, 5}, set(), False),
+        ("Compare Lecture 1 to lecture 4", {1, 4}, set(), False),
+        ("anything from December 2nd or Nov. 30?", set(), {(12, 2), (11, 30)}, False),
+        ("the last lecture", set(), set(), True),
+        ("what is a decision tree with 2 splits", set(), set(), False),
+        ("the lecturer said 3 things about Market 5", set(), set(), False),
+        ("lectures 1-40", {1, 40}, set(), False),  # a long range is not expanded
+        ("Dec 45", set(), set(), False),
+    ],
+)
+def test_lecture_refs_finds_numbers_dates_and_latest(question, numbers, days, latest):
+    refs = answer.lecture_refs(question)
+    assert (set(refs.numbers), set(refs.days), refs.latest) == (numbers, days, latest)
+
+
+def test_a_question_without_a_lecture_reference_never_looks_lectures_up(pipeline, monkeypatch):
+    def fail(*a, **k):
+        raise AssertionError("find_lectures called")
+
+    monkeypatch.setattr(answer.db, "find_lectures", fail)
+    pipeline.reply = "x [Lecture 8, 0:00]"
+    answer.answer_question(CID, "What is the product rule?", 12, user_id=UID)
+
+
+def test_a_named_lecture_comes_first_even_when_others_are_closer(monkeypatch, with_key):
+    def at(entry, no, minute, d):
+        return _hit(entry, no=no, start=minute * 60.0, end=minute * 60.0 + 50, d=d)
+
+    closer = [at(f"1_o{i}", 27, i, 0.01) for i in range(5)]
+    named = {
+        "1_n28a": [at("1_n28a", 28, i, 0.5) for i in range(3)],
+        "1_n28b": [_hit("1_n28b", no=28, start=900.0, end=950.0, d=0.6)],
+    }
+    asked = {}
+    monkeypatch.setattr(answer.embeddings, "embed_query", lambda q: [0.0])
+    monkeypatch.setattr(answer.db, "search_doc_chunks", lambda *a, **k: [])
+
+    def find(course_id, *, numbers, days, latest, user_id):
+        asked.update(numbers=numbers, days=days, latest=latest)
+        return list(named)
+
+    def search(course_id, vector, limit, entry_id=None, *, user_id):
+        return named[entry_id] if entry_id else closer
+
+    monkeypatch.setattr(answer.db, "find_lectures", find)
+    monkeypatch.setattr(answer.db, "search_chunks", search)
+    given = answer.prepare(CID, "Summarize Lecture 28", 5, user_id=UID)
+    assert asked == {"numbers": {28}, "days": frozenset(), "latest": False}
+    # Both sections' passages, interleaved, then the closest other lecture fills the rest.
+    assert [(h.entry_id, h.start_sec) for h in given] == [
+        ("1_n28a", 0.0),
+        ("1_n28b", 900.0),
+        ("1_n28a", 60.0),
+        ("1_n28a", 120.0),
+        ("1_o0", 0.0),
+    ]
+
+
+def test_a_named_lecture_that_is_not_found_leaves_the_usual_search(monkeypatch, with_key):
+    closer = [_hit("1_o", no=27, d=0.01)]
+    monkeypatch.setattr(answer.embeddings, "embed_query", lambda q: [0.0])
+    monkeypatch.setattr(answer.db, "search_doc_chunks", lambda *a, **k: [])
+    monkeypatch.setattr(answer.db, "find_lectures", lambda *a, **k: [])
+    monkeypatch.setattr(answer.db, "search_chunks", lambda *a, **k: closer)
+    assert answer.prepare(CID, "Summarize Lecture 99", 5, user_id=UID) == closer
+
+
+def test_the_recording_date_is_shown_with_each_passage():
+    from datetime import date
+
+    dated = replace(_hit("1_a", no=28, text="bootstrap"), recorded_at=date(2026, 12, 2))
+    user = answer.build_messages("q", [dated, _hit("1_b", no=27, text="ci")])[1]["content"]
+    assert "Citation: [Lecture 28, 0:00]\nRecorded: Wed, Dec 2, 2026\nbootstrap" in user
+    assert "Citation: [Lecture 27, 0:00]\nci" in user
+
+
+@pytest.mark.integration
+def test_find_lectures_by_number_date_and_latest():
+    q = embeddings.embed_query(QUESTION)
+    cid = _seed(
+        504,
+        [("1_l27", "Lecture 27", 27), ("1_l28a", "Lecture 28", 28), ("1_l28b", "Lecture 28", 28)],
+        [(e, 0, 50, e, _near(q, 0, 1.0)) for e in ("1_l27", "1_l28a", "1_l28b")],
+    )
+    _seed(505, [("1_other", "Lecture 28", 28)], [("1_other", 0, 50, "x", _near(q, 0, 1.0))])
+    with db.engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE lectures SET recorded_at = CASE lecture_no WHEN 27 THEN DATE '2026-11-30'"
+                " ELSE DATE '2026-12-02' END"
+            )
+        )
+    assert db.find_lectures(cid, numbers=frozenset({28}), user_id=UID) == ["1_l28a", "1_l28b"]
+    assert db.find_lectures(cid, days=frozenset({(11, 30)}), user_id=UID) == ["1_l27"]
+    assert db.find_lectures(cid, latest=True, user_id=UID) == ["1_l28a", "1_l28b"]
+    assert db.find_lectures(cid, numbers=frozenset({99}), user_id=UID) == []
+    assert db.find_lectures(cid, user_id=UID) == []
+    hits = db.search_chunks(cid, q, 5, entry_id="1_l27", user_id=UID)
+    assert [h.recorded_at.isoformat() for h in hits] == ["2026-11-30"]

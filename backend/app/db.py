@@ -33,6 +33,7 @@ from sqlalchemy import (
     exists,
     func,
     literal,
+    or_,
     select,
     text,
     update,
@@ -798,6 +799,9 @@ class ChunkHit:
     # Set for a page of a document (slides). Then entry_id is the doc_id, lecture_title the
     # document's name, media_url its link, and start_sec = end_sec = the page number.
     page: int | None = None
+    # The day the lecture was recorded, when known. Shown to the model so a question that names
+    # a date ("what was covered on Dec 2") can be matched to the lecture's passages.
+    recorded_at: date | None = None
 
 
 # --- documents (slides) ---
@@ -1445,6 +1449,7 @@ def _search_statement(
             Chunk.end_sec,
             Chunk.text,
             distance,
+            Lecture.recorded_at,
         )
         .join(Lecture, and_(Lecture.user_id == Chunk.user_id, Lecture.entry_id == Chunk.entry_id))
         .where(
@@ -1460,7 +1465,50 @@ def _search_statement(
 
 def _to_hits(rows) -> list[ChunkHit]:
     # An index scan with iterative scanning can return rows slightly out of order, so sort.
-    return sorted((ChunkHit(*r) for r in rows), key=lambda h: h.distance)
+    hits = (ChunkHit(*r[:8], recorded_at=r[8] if len(r) > 8 else None) for r in rows)
+    return sorted(hits, key=lambda h: h.distance)
+
+
+def find_lectures(
+    course_id: str,
+    *,
+    numbers: frozenset[int] = frozenset(),
+    days: frozenset[tuple[int, int]] = frozenset(),
+    latest: bool = False,
+    limit: int = 8,
+    user_id: str,
+) -> list[str]:
+    """The entry ids of a course's lectures that a question names: by lecture number, by
+    (month, day) of recording (any year, since a course spans one term), or the most recently
+    recorded day. A lecture recorded for two sections gives two entries. At most `limit`."""
+    if not (numbers or days or latest):
+        return []
+    ensure_schema()
+    owned = and_(Lecture.user_id == user_id, Lecture.course_id == course_id)
+    named = []
+    if numbers:
+        named.append(Lecture.lecture_no.in_(sorted(numbers)))
+    for month, day in sorted(days):
+        named.append(
+            and_(
+                func.extract("month", Lecture.recorded_at) == month,
+                func.extract("day", Lecture.recorded_at) == day,
+            )
+        )
+    with Session(engine) as session:
+        if latest:
+            newest = session.execute(select(func.max(Lecture.recorded_at)).where(owned)).scalar()
+            if newest is not None:
+                named.append(Lecture.recorded_at == newest)
+        if not named:
+            return []
+        stmt = (
+            select(Lecture.entry_id)
+            .where(owned, or_(*named))
+            .order_by(Lecture.lecture_no.asc().nulls_last(), Lecture.entry_id.collate("C"))
+            .limit(limit)
+        )
+        return list(session.execute(stmt).scalars())
 
 
 def search_chunks(
