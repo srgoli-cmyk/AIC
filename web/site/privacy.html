@@ -15,11 +15,18 @@
 
       <main>
         <h1>Privacy</h1>
-        <p class="muted">Last updated November 30, 2026.</p>
+        <p class="muted">Last updated December 2, 2026.</p>
 
         <h2>What we store</h2>
         <ul>
-          <li>Your UCSD email address and name, from your Google sign-in.</li>
+          <li>
+            Your email address and name. With Google sign-in they come from your UCSD Google account; with an
+            email and password account they are what you type (the name is optional).
+          </li>
+          <li>
+            If you use an email and password, a one-way scrypt hash of your password. Your password is sent to
+            our server over HTTPS when you sign up or sign in, and is never saved or logged itself.
+          </li>
           <li>
             The course material you sync with the extension: course details (code, name, term, instructors,
             sections), lecture titles, dates and captions, the list of course files, and the text of the slide
@@ -32,7 +39,7 @@
 
         <h2>What we don't store</h2>
         <ul>
-          <li>Passwords. Google checks who you are; we never see your password.</li>
+          <li>Your password itself, only its hash. With Google sign-in we never see your Google password.</li>
           <li>Google access or refresh tokens, and anything else from your Google account.</li>
           <li>Your Canvas cookies or Kaltura session keys. They stay in your browser.</li>
           <li>Your questions and the answers. They are not saved or logged.</li>
@@ -53,13 +60,28 @@
             is also sent through OpenRouter to an embedding model (OpenAI's text-embedding-3-small), which turns
             it into numbers that the search compares. Those numbers are stored on our server next to the text.
           </li>
-          <li>Sign-in goes through Google.</li>
+          <li>If you sign in with Google, Google checks who you are.</li>
           <li>We do not sell or share your data with anyone else, and we use no ads or tracking.</li>
+        </ul>
+
+        <h2>Two ways to sign in</h2>
+        <ul>
+          <li><strong>UCSD Google account:</strong> only verified @ucsd.edu Google accounts can use it.</li>
+          <li>
+            <strong>Email and password:</strong> any email address can sign up. We don't verify that the address
+            is yours and don't send email to it.
+          </li>
+          <li>
+            If someone signs in with Google using the same address as an email and password account, that
+            account and everything synced to it are deleted and a new Google account is made. Google has
+            verified the address and we haven't, so nobody can keep an account under a student's address.
+          </li>
         </ul>
 
         <h2>Deleting your data</h2>
         <p>
-          Deleting your account removes your email, name, sessions and every course, lecture, caption, slide and
+          You can delete your account here however you sign in. Deleting it removes your email, name, password
+          hash, sessions and every course, lecture, caption, slide and
           search entry stored for you, at once. Copies in backups are gone within 7 days. Signing out of the
           extension also deletes what it keeps in your browser.
         </p>
