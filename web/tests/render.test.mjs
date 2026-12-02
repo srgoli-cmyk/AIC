@@ -222,3 +222,26 @@ test("a slide link off Canvas names the site it opens", () => {
   assert.equal(slidesLinkText("https://canvas.ucsd.edu/courses/1/files/2"), "Open the slides ↗");
   assert.equal(slidesLinkText("https://dsc10.com/lec11.pdf#page=3"), "Open on dsc10.com ↗");
 });
+
+// ---- matrices ----
+
+test("a fraction inside a matrix is drawn full size, one outside it is left alone", () => {
+  const out = html("Then $\\hat{y} = \\frac{-18}{90}\\begin{bmatrix}3\\\\-9\\end{bmatrix} = \\begin{bmatrix}-\\frac{3}{5}\\\\\\frac{9}{5}\\end{bmatrix}$.");
+  const [[tex]] = mathSpans(out);
+  assert.equal(tex, "\\hat{y} = \\frac{-18}{90}\\begin{bmatrix}3\\\\-9\\end{bmatrix} = {\\def\\arraystretch{2}\\begin{bmatrix}-\\dfrac{3}{5}\\\\\\dfrac{9}{5}\\end{bmatrix}}");
+});
+
+test("every matrix kind gets full-size fractions and taller rows; one without a fraction is left alone", () => {
+  for (const env of ["pmatrix", "vmatrix", "matrix", "cases", "array"]) {
+    const [[tex]] = mathSpans(html(`$$\\begin{${env}}\\frac{1}{2} & \\dfrac{1}{3}\\end{${env}}$$`));
+    assert.equal(tex, `{\\def\\arraystretch{2}\\begin{${env}}\\dfrac{1}{2} &amp; \\dfrac{1}{3}\\end{${env}}}`, env);
+  }
+  const [[tex]] = mathSpans(html("$\\begin{bmatrix}\\fracx\\end{bmatrix}$"));
+  assert.equal(tex, "\\begin{bmatrix}\\fracx\\end{bmatrix}");
+});
+
+test("math accents keep the text color instead of the page's accent color", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../src/style.css", import.meta.url), "utf8");
+  assert.match(css, /\.katex \.accent \{ color: inherit; \}/);
+});
