@@ -90,7 +90,7 @@ One OAuth client serves the whole team. Whoever looks after it:
 | `COOKIE_SECURE` | `true` on HTTPS so the session cookie is only sent over HTTPS |
 | `ALLOWED_EMAIL_DOMAIN` | The only email domain that can sign in with Google (default `ucsd.edu`) |
 | `PASSWORD_SIGNUP` | `false` turns off new email + password accounts; existing ones still sign in (default `true`) |
-| `EXTENSION_ID` | Comma-separated extension ids allowed to call the backend from their own origin (default `gdgflcpoijokbdnckcojphfoinhkbbmd`, the id the manifest key gives). Add the Web Store id here once it exists |
+| `EXTENSION_ID` | Comma-separated extension ids allowed to call the backend from their own origin (default `gdgflcpoijokbdnckcojphfoinhkbbmd`, the id the manifest key gives). Production also lists the Web Store id, `feknbgfjpgpknahajommlgjlhjdkjfoe` |
 | `ALLOWED_HOSTS` | Host names the backend answers to (default `localhost,127.0.0.1`); any other `Host` gets 400 |
 | `DATABASE_URL` | Postgres connection (default `postgresql://aic:aic@localhost:5432/aic`, the one `docker-compose.yml` starts) |
 | `YOUTUBE_PROXY_URL` | Optional proxy for YouTube caption reads, for servers whose IP YouTube refuses |

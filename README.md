@@ -9,17 +9,20 @@ practice problems.
 
 **Status:** live at [ailecture.app](https://ailecture.app). Sign in with UCSD
 Google (`@ucsd.edu`; while the Google client is in testing only its listed test
-users can) or with any email and a password. The extension is loaded unpacked from a team
-build, because the Chrome Web Store has not approved the listing yet (an appeal is
-in review). Anyone can
-also run the whole stack on their own computer, see [docs/SETUP.md](docs/SETUP.md).
+users can) or with any email and a password. The extension is on the
+[Chrome Web Store](https://chromewebstore.google.com/detail/ai-lecture-search/feknbgfjpgpknahajommlgjlhjdkjfoe).
+Anyone can also run the whole stack on their own computer, see
+[docs/SETUP.md](docs/SETUP.md).
 
 Project board: https://miro.com/app/board/uXjVETB4KbI=/
 
 ## Using it
 
-1. **Install the extension.** Load the team build unpacked (`chrome://extensions`,
-   **Developer mode**, **Load unpacked**). Its id is `gdgflcpoijokbdnckcojphfoinhkbbmd`.
+1. **Install the extension.** Add
+   [AI Lecture Search](https://chromewebstore.google.com/detail/ai-lecture-search/feknbgfjpgpknahajommlgjlhjdkjfoe)
+   from the Chrome Web Store. To work on the extension itself, load `extension/`
+   unpacked instead (`chrome://extensions`, **Developer mode**, **Load unpacked**);
+   that team build's id is `gdgflcpoijokbdnckcojphfoinhkbbmd`.
 2. **Sign in.** On [ailecture.app/app/](https://ailecture.app/app/), use **Sign in
    with UCSD Google** or create an account with your email and a password. Signing
    in on the site signs the extension in too, and signing out of one signs out of
