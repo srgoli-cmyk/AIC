@@ -10,7 +10,8 @@ practice problems.
 **Status:** live at [ailecture.app](https://ailecture.app). Sign in with UCSD
 Google (`@ucsd.edu`; while the Google client is in testing only its listed test
 users can) or with any email and a password. The extension is loaded unpacked from a team
-build; the Chrome Web Store listing is waiting on a faster server. Anyone can
+build, because the Chrome Web Store has not approved the listing yet (an appeal is
+in review). Anyone can
 also run the whole stack on their own computer, see [docs/SETUP.md](docs/SETUP.md).
 
 Project board: https://miro.com/app/board/uXjVETB4KbI=/
@@ -72,6 +73,19 @@ Chrome extension --(captions, slide files)--> backend (FastAPI) <-- web page (/a
 The API between the extension, the page and the backend is in
 [contracts/api.md](contracts/api.md).
 
+## Built with
+
+| Part | Technologies |
+| --- | --- |
+| Chrome extension | Manifest V3, plain JavaScript, Canvas and Kaltura caption APIs |
+| Backend | Python 3.11, FastAPI, SQLAlchemy, pypdf, pypdfium2 and python-pptx for slides, BeautifulSoup for course websites, yt-dlp and youtube-transcript-api for YouTube |
+| Database and search | PostgreSQL 16 with pgvector (halfvec, 1536 dims) |
+| Models | OpenRouter: Claude Haiku 5.5, GPT-5.6 Luna, text-embedding-3-small, Gemini 3.5 Flash Lite and Flash (see below) |
+| Web page | Plain HTML, CSS and JavaScript, KaTeX for math, streamed answers over server-sent events |
+| Sign-in | Google OAuth for `@ucsd.edu`, or email and password (scrypt hashes); server-side sessions |
+| Hosting | One Ubuntu server, Docker Compose, Caddy for HTTPS, daily database backups |
+| Testing and CI | pytest, Node's test runner, ruff, GitHub Actions on every pull request |
+
 ## Models and why we picked them
 
 All model calls go through OpenRouter, so each one is a setting
@@ -86,6 +100,20 @@ All model calls go through OpenRouter, so each one is a setting
 | OCR | `google/gemini-3.5-flash-lite`, then `google/gemini-3.5-flash` | Reads scanned answer keys and handwritten notes. The second model re-reads pages the first left empty or cut off |
 
 ## Setup
+
+Quick start on macOS or Linux with Docker Desktop, Python 3.11+ and an
+[OpenRouter API key](https://openrouter.ai/keys):
+
+```bash
+git clone https://github.com/srgoli-cmyk/AIC.git aic && cd aic
+cp .env.example .env    # fill in OPENROUTER_API_KEY, SESSION_SECRET and the Google client
+make setup              # Python packages
+make start              # database + backend on http://localhost:8000
+```
+
+Then open http://localhost:8000/app/ and sign in, load `extension/` unpacked at
+`chrome://extensions` (Developer mode on), open Canvas and click **Sync all my
+classes**. The full steps, with where each setting comes from, are below.
 
 Running the stack on your own computer, the Google sign-in client, every
 setting and the `make` commands are in [docs/SETUP.md](docs/SETUP.md). Putting it
