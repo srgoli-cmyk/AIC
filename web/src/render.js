@@ -75,7 +75,19 @@ function mathOf(groups, labels) {
     tex = tex.split(/\s+/).filter(Boolean).join(" ");
     if (tex.endsWith("\\")) tex += " ";
   }
-  return tex.trim() ? { tex, display } : null;
+  return tex.trim() ? { tex: fullSizeFractions(tex), display } : null;
+}
+
+// A fraction inside a matrix is set in text size, and KaTeX's rows don't make room for it, so a
+// vector of fractions became a stack of overlapping digits. Full-size fractions with taller rows
+// read like the board. Matrices without fractions are left as they are.
+const MATRIX_ENV = /\\begin\{([pbBvV]?matrix|array|cases)\*?\}[\s\S]*?\\end\{\1\*?\}/g;
+const FRAC = /\\frac(?![a-zA-Z])/g;
+
+function fullSizeFractions(tex) {
+  return tex.replace(MATRIX_ENV, (env) =>
+    env.search(FRAC) === -1 ? env : `{\\def\\arraystretch{2}${env.replace(FRAC, "\\dfrac")}}`
+  );
 }
 
 // --- links ---
